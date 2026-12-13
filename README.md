@@ -12,9 +12,10 @@ For example, adding a polling-rate setting would require evidence that an existi
 
 | Mouse | Connection | USB VID:PID | CID/MID |
 | --- | --- | --- | --- |
+| ATK Dragonfly A9 Ultimate | USB cable | `373b:11b6` | `1,3` |
 | ATK Dragonfly A9 Ultimate | Compx Wireless mouse 8k dongle-L, 2.4 GHz | `373b:11d9` | `1,3` |
 
-Several mice share this receiver ID. The driver checks the paired model before reporting a battery. Only the listed wireless connection has been tested. See [CONTRIBUTING.md](CONTRIBUTING.md) to request or add a model.
+Several mice share this receiver ID. The driver checks the paired model before reporting a battery. Both listed connections have been tested on hardware. See [CONTRIBUTING.md](CONTRIBUTING.md) to request or add a model.
 
 ## Arch Linux and CachyOS
 
@@ -25,7 +26,7 @@ paru -S hid-atk-dkms
 sudo modprobe hid-atk
 ```
 
-The USB ID alias enables automatic loading when you plug in the receiver. A driver change can briefly interrupt mouse input. If your kernel enforces module signatures, configure DKMS signing with a trusted key before loading the module.
+The USB ID alias enables automatic loading when you connect a supported device. A driver change can briefly interrupt mouse input. If your kernel enforces module signatures, configure DKMS signing with a trusted key before loading the module.
 
 ## Verify
 
@@ -37,11 +38,11 @@ cat /sys/class/power_supply/atk-*-battery/uevent
 upower -e | grep battery_atk
 ```
 
-The battery should have `SCOPE=Device` and a capacity from 0 to 100. UPower is optional. On CachyOS 7.3.8 with UPower 1.91.5 and KDE Solid 6.33, the receiver reported 65% and the model name correctly. UPower classified it as a keyboard because the receiver also exposes a keyboard interface for macros. This affects the device category.
+The battery should have `SCOPE=Device` and a capacity from 0 to 100. UPower is optional. On CachyOS 7.3.8 with UPower 1.91.5 and KDE Solid 6.33, the wireless receiver reported 65% discharging and the wired mouse reported 80% charging. UPower classified both as keyboards because they also expose a keyboard interface for macros. This affects the device category.
 
 ## How it works
 
-The module binds to the receiver's HID interfaces and keeps standard HID input and hidraw access. Only USB interface 1 receives queries. The driver checks for 16-byte input and output payloads on report `0x08`, then requests the model identity and battery roughly once per minute. It never changes profiles, pairing or firmware. No additional daemon or hidraw permission rule is needed.
+The module binds to the device's HID interfaces and keeps standard HID input and hidraw access. Only USB interface 1 receives queries. The driver checks for 16-byte input and output payloads on report `0x08`, then requests the model identity and battery roughly once per minute. It never changes profiles, pairing or firmware. No additional daemon or hidraw permission rule is needed.
 
 While the mouse sleeps, the last sample can remain visible through two missed polls. After three consecutive misses the battery disappears until a valid reply arrives. A sleeping mouse can take up to a minute to reappear. An unsupported mouse on a matching receiver will still use this driver's standard HID input path.
 

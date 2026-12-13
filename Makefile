@@ -2,6 +2,10 @@
 ifneq ($(KERNELRELEASE),)
 obj-m := hid-atk.o
 ccflags-y += -Werror
+# Match hid-generic on kernels that export the reset helper, including backports.
+ifneq ($(shell grep -w hidinput_reset_resume $(objtree)/Module.symvers 2>/dev/null),)
+ccflags-y += -DATK_HAVE_HIDINPUT_RESET_RESUME
+endif
 else
 KDIR ?= /lib/modules/$(shell uname -r)/build
 TEST_FLAGS := -std=c11 -Wall -Wextra -Werror -Wpedantic

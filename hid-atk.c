@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Battery reporting for ATK mice using the Compx USB receiver. */
+/* Battery reporting for ATK mice using the Compx HID protocol. */
 #include <linux/completion.h>
 #include <linux/hid.h>
 #include <linux/module.h>
@@ -256,15 +256,18 @@ static void atk_remove(struct hid_device *hid)
 	hid_set_drvdata(hid, NULL);
 }
 
+#ifdef ATK_HAVE_HIDINPUT_RESET_RESUME
 static int atk_reset_resume(struct hid_device *hid)
 {
 	if (hid->claimed & HID_CLAIMED_INPUT)
 		hidinput_reset_resume(hid);
 	return 0;
 }
+#endif
 
 static const struct hid_device_id atk_devices[] = {
-	{ HID_USB_DEVICE(0x373b, 0x11d9) },
+	{ HID_USB_DEVICE(0x373b, 0x11b6) }, /* A9 Ultimate, wired */
+	{ HID_USB_DEVICE(0x373b, 0x11d9) }, /* Shared 8K receiver */
 	{ }
 };
 MODULE_DEVICE_TABLE(hid, atk_devices);
@@ -275,9 +278,11 @@ static struct hid_driver atk_driver = {
 	.probe = atk_probe,
 	.remove = atk_remove,
 	.raw_event = atk_raw_event,
+#ifdef ATK_HAVE_HIDINPUT_RESET_RESUME
 	.reset_resume = atk_reset_resume,
+#endif
 };
 module_hid_driver(atk_driver);
 
 MODULE_LICENSE("GPL");
-MODULE_DESCRIPTION("Battery reporting for ATK wireless mice");
+MODULE_DESCRIPTION("Battery reporting for ATK mice");

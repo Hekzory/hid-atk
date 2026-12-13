@@ -16,9 +16,12 @@ static void checksum(u8 *p)
 
 int main(void)
 {
-	/* Replies captured on an A9 Ultimate with a 373b:11d9 receiver. */
+	/* Replies captured on an A9 Ultimate. Both transports report CID/MID 1,3. */
 	const u8 id[] = {
 		8, 0x10, 0, 0, 0, 3, 1, 3, 0x51, 0, 0, 0, 0, 0, 0, 0, 0xe5
+	};
+	const u8 wired[] = {
+		8, 4, 0, 0, 0, 2, 0x50, 1, 0x10, 0x3a, 0, 0, 0, 0, 0, 0, 0xac
 	};
 	u8 power[] = {
 		8, 4, 0, 0, 0, 2, 0x41, 0, 0x0f, 0xb1, 0, 0, 0, 0, 0, 0, 0x46
@@ -32,6 +35,8 @@ int main(void)
 		assert(atk_find_model(atk_models[i].cid, atk_models[i].mid) ==
 		       &atk_models[i]);
 
+	assert(atk_valid_reply(wired, sizeof(wired), ATK_POWER));
+	assert(wired[6] == 80 && wired[7] == 1);
 	assert(atk_valid_reply(power, sizeof(power), ATK_POWER));
 	assert(power[6] == 65 && power[7] == 0);
 	assert(!atk_valid_reply(power, ATK_SIZE, ATK_IDENTITY));
