@@ -31,7 +31,7 @@ for product in 0x11d9 0x11b6; do
     ls /sys/class/udc > UDC
     # Allow the host to configure the endpoints after reconnecting.
     sleep 1
-    /receiver
+    /receiver "$product"
     echo '' > UDC
     sleep 1
     for path in /sys/class/power_supply/atk-*-battery; do

@@ -22,7 +22,7 @@ Remove serial numbers, hostnames and account details from logs. A short excerpt 
 
 1. Identify the vendor interface and inspect its HID report descriptor. For the supported receiver, interface 1 exposes report ID `0x08` with 16-byte input and output payloads.
 2. Confirm the protocol from vendor documentation or a capture of your own device's battery queries. Only use commands known to be reads for that device. A shared vendor ID or product name is insufficient evidence.
-3. For the existing Compx protocol, the 17-byte frame includes the report ID. Byte 1 is the command, byte 5 the payload length and bytes 6 and 7 the first two values. All bytes sum to `0x55` modulo 256. The identity response (`0x10`) supplies CID and MID. The power response (`0x04`) supplies percent and charging flag.
+3. For the existing Compx protocol, the 17-byte frame includes the report ID. Byte 1 is the command, byte 5 the payload length and bytes 6 and 7 the first two values. All bytes sum to `0x55` modulo 256. The identity response (`0x10`) supplies CID and MID. The power response (`0x04`) supplies percent and charging flag. On the A9, bytes 8 and 9 carry big-endian millivolts despite the reported length of two. Verify these bytes against measured readings for new hardware. The receiver link reply (`0x03`) carries one byte, zero for offline and one for online. Redact RF identifiers in any unused trailing bytes.
 4. Compare readings with the device utility. Include the two sanitized replies and the test results in the pull request. Identify anything you could not test.
 
 ## Change the driver
@@ -51,4 +51,4 @@ tests/vm/build-kernel.sh stable   # repeat with longterm in a fresh directory
 tests/vm/run.sh
 ```
 
-QEMU boots a minimal kernel with dummy_hcd and USB HID gadgets for both USB IDs. The test loads the real module inside the guest, checks pointer events and battery properties, simulates bad replies and timeouts, then disconnects the device and unloads the driver. The badge reports executable lines in the module and its protocol header measured by kernel gcov on each kernel. The badge updates only after successful runs on main.
+QEMU boots a minimal kernel with dummy_hcd and USB HID gadgets for both USB IDs. The test loads the real module inside the guest, checks pointer events, battery properties, hwmon voltage and link transitions, simulates bad replies and timeouts, then disconnects the device and unloads the driver. The badge reports executable lines in the module and its protocol header measured by kernel gcov on each kernel. The badge updates only after successful runs on main.

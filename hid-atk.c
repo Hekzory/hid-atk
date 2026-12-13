@@ -9,6 +9,7 @@
 
 #include "atk-protocol.h"
 
+#define ATK_WIRELESS	1
 #define ATK_INTERFACE	1
 #define ATK_INTERVAL	(60 * HZ)
 #define ATK_RETRY	(10 * HZ)
@@ -19,13 +20,17 @@ struct atk_battery {
 	struct completion done;
 	spinlock_t lock; /* protects the pending command and reply */
 	u8 pending;
-	u8 reply[2];
+	u8 reply[4];
 	u8 *request;
 
 	const struct atk_model *model;
 	struct power_supply *supply;
 	struct power_supply_desc desc;
 	unsigned int misses;
+	bool wireless;
+	bool offline_pending;
+	bool online;
+	int voltage_uv;
 	int percent;
 	int status;
 };
@@ -36,6 +41,8 @@ static enum power_supply_property atk_props[] = {
 	POWER_SUPPLY_PROP_PRESENT,
 	POWER_SUPPLY_PROP_CAPACITY,
 	POWER_SUPPLY_PROP_STATUS,
+	POWER_SUPPLY_PROP_VOLTAGE_NOW,
+	POWER_SUPPLY_PROP_ONLINE, /* Last, omitted for wired devices. */
 };
 
 static int atk_get_property(struct power_supply *supply,
@@ -57,6 +64,14 @@ static int atk_get_property(struct power_supply *supply,
 	case POWER_SUPPLY_PROP_CAPACITY:
 		value->intval = READ_ONCE(bat->percent);
 		break;
+	case POWER_SUPPLY_PROP_ONLINE:
+		value->intval = READ_ONCE(bat->online);
+		break;
+	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
+		value->intval = READ_ONCE(bat->voltage_uv);
+		if (!value->intval)
+			return -ENODATA;
+		break;
 	case POWER_SUPPLY_PROP_STATUS:
 		value->intval = READ_ONCE(bat->status);
 		break;
@@ -77,8 +92,7 @@ static int atk_raw_event(struct hid_device *hid, struct hid_report *report,
 
 	spin_lock_irqsave(&bat->lock, flags);
 	if (bat->pending && atk_valid_reply(data, size, bat->pending)) {
-		bat->reply[0] = data[6];
-		bat->reply[1] = data[7];
+		memcpy(bat->reply, data + 6, sizeof(bat->reply));
 		bat->pending = 0;
 		complete(&bat->done);
 	}
@@ -87,7 +101,7 @@ static int atk_raw_event(struct hid_device *hid, struct hid_report *report,
 }
 
 /* Only the polling worker sends requests. The USB buffer must be DMA safe. */
-static bool atk_query(struct atk_battery *bat, u8 command, u8 *a, u8 *b)
+static bool atk_query(struct atk_battery *bat, u8 command, u8 *payload)
 {
 	unsigned long flags;
 	bool ok;
@@ -110,10 +124,8 @@ static bool atk_query(struct atk_battery *bat, u8 command, u8 *a, u8 *b)
 
 	spin_lock_irqsave(&bat->lock, flags);
 	bat->pending = 0;
-	if (ok) {
-		*a = bat->reply[0];
-		*b = bat->reply[1];
-	}
+	if (ok)
+		memcpy(payload, bat->reply, sizeof(bat->reply));
 	spin_unlock_irqrestore(&bat->lock, flags);
 	return ok;
 }
@@ -133,30 +145,53 @@ static void atk_poll(struct work_struct *work)
 	struct power_supply_config cfg = { .drv_data = bat };
 	unsigned long delay = ATK_INTERVAL;
 	const struct atk_model *model;
-	u8 cid, mid, percent, charging;
+	u8 payload[4], percent, charging;
+	int status, voltage_uv;
 	bool changed;
-	int status;
+
+	/* Sleeping mice may briefly lose the radio link. Only two explicit
+	 * offline reports can hide a known battery from UPower.
+	 */
+	if (bat->wireless && atk_query(bat, ATK_LINK, payload) && !payload[0]) {
+		bat->misses = 0;
+		if (bat->supply && bat->online && bat->offline_pending) {
+			WRITE_ONCE(bat->online, false);
+			WRITE_ONCE(bat->voltage_uv, 0);
+			WRITE_ONCE(bat->status, POWER_SUPPLY_STATUS_UNKNOWN);
+			power_supply_changed(bat->supply);
+		}
+		bat->offline_pending = true;
+		delay = ATK_RETRY;
+		goto out;
+	}
+	bat->offline_pending = false;
 
 	/* Recheck identity in case the receiver was paired to another mouse. */
-	if (!atk_query(bat, ATK_IDENTITY, &cid, &mid))
+	if (!atk_query(bat, ATK_IDENTITY, payload))
 		goto missed;
-	model = atk_find_model(cid, mid);
+	model = atk_find_model(payload[0], payload[1]);
 	if (bat->model != model)
 		atk_forget(bat);
 	if (!model)
 		goto out;
-	if (!atk_query(bat, ATK_POWER, &percent, &charging))
+	if (!atk_query(bat, ATK_POWER, payload))
 		goto missed;
 
 	bat->misses = 0;
 	if (!bat->supply)
 		bat->model = model;
+	percent = payload[0];
+	charging = payload[1];
+	voltage_uv = atk_voltage_uv(payload);
 	status = charging ? POWER_SUPPLY_STATUS_CHARGING :
 			    POWER_SUPPLY_STATUS_DISCHARGING;
 	if (percent == 100 && charging)
 		status = POWER_SUPPLY_STATUS_FULL;
 
-	changed = bat->percent != percent || bat->status != status;
+	changed = bat->percent != percent || bat->status != status ||
+		  bat->voltage_uv != voltage_uv || !bat->online;
+	WRITE_ONCE(bat->online, true);
+	WRITE_ONCE(bat->voltage_uv, voltage_uv);
 	WRITE_ONCE(bat->percent, percent);
 	WRITE_ONCE(bat->status, status);
 	if (!bat->supply) {
@@ -227,7 +262,8 @@ static int atk_probe(struct hid_device *hid, const struct hid_device_id *id)
 		return 0;
 	bat->desc.type = POWER_SUPPLY_TYPE_BATTERY;
 	bat->desc.properties = atk_props;
-	bat->desc.num_properties = ARRAY_SIZE(atk_props);
+	bat->wireless = id->driver_data == ATK_WIRELESS;
+	bat->desc.num_properties = ARRAY_SIZE(atk_props) - !bat->wireless;
 	bat->desc.get_property = atk_get_property;
 	bat->hid = hid;
 	spin_lock_init(&bat->lock);
@@ -267,7 +303,7 @@ static int atk_reset_resume(struct hid_device *hid)
 
 static const struct hid_device_id atk_devices[] = {
 	{ HID_USB_DEVICE(0x373b, 0x11b6) }, /* A9 Ultimate, wired */
-	{ HID_USB_DEVICE(0x373b, 0x11d9) }, /* Shared 8K receiver */
+	{ HID_USB_DEVICE(0x373b, 0x11d9), .driver_data = ATK_WIRELESS },
 	{ }
 };
 MODULE_DEVICE_TABLE(hid, atk_devices);

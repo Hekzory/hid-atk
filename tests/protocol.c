@@ -27,6 +27,24 @@ int main(void)
 		8, 4, 0, 0, 0, 2, 0x41, 0, 0x0f, 0xb1, 0, 0, 0, 0, 0, 0, 0x46
 	};
 
+	u8 link[ATK_SIZE] = { 8, 3, 0, 0, 0, 1, 1 };
+
+	checksum(link);
+	assert(atk_valid_reply(link, ATK_SIZE, ATK_LINK));
+	link[6] = 0;
+	checksum(link);
+	assert(atk_valid_reply(link, ATK_SIZE, ATK_LINK));
+	link[6] = 2;
+	checksum(link);
+	assert(!atk_valid_reply(link, ATK_SIZE, ATK_LINK));
+	link[5] = 0;
+	checksum(link);
+	assert(!atk_valid_reply(link, ATK_SIZE, ATK_LINK));
+
+	assert(atk_voltage_uv(wired + 6) == 4154000);
+	assert(atk_voltage_uv(power + 6) == 4017000);
+	assert(!atk_voltage_uv((u8[]){ 0, 0, 0, 0 }));
+	assert(!atk_voltage_uv((u8[]){ 0, 0, 0xff, 0xff }));
 	assert(atk_valid_reply(id, sizeof(id), ATK_IDENTITY));
 	assert(!strcmp(atk_find_model(id[6], id[7])->name, "ATK A9 Ultimate"));
 	assert(!atk_find_model(0xff, 0xff));

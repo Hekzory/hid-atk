@@ -16,6 +16,7 @@ typedef uint8_t u8;
 #define ATK_REPORT_ID	0x08
 #define ATK_SIZE	17
 #define ATK_IDENTITY	0x10
+#define ATK_LINK	0x03
 #define ATK_POWER	0x04
 #define ATK_SUM		0x55
 
@@ -46,7 +47,7 @@ static inline bool atk_valid_reply(const u8 *p, int len, u8 command)
 	int i;
 
 	if (len != ATK_SIZE || p[0] != ATK_REPORT_ID || p[1] != command ||
-	    p[2] || p[3] || p[4] || p[5] < 2 || p[5] > 10)
+	    p[2] || p[3] || p[4] || p[5] > 10)
 		return false;
 
 	for (i = 0; i < ATK_SIZE; ++i)
@@ -54,9 +55,23 @@ static inline bool atk_valid_reply(const u8 *p, int len, u8 command)
 
 	if (sum != ATK_SUM)
 		return false;
+	if (command == ATK_LINK)
+		return p[5] == 1 && p[6] <= 1;
+	if (p[5] < 2)
+		return false;
 	if (command == ATK_POWER)
 		return p[6] <= 100 && p[7] <= 1;
 	return command == ATK_IDENTITY;
+}
+
+/* The A9 reports length 2 but includes big-endian mV in the next two
+ * checksum-protected bytes. Do not report missing or implausible readings.
+ */
+static inline int atk_voltage_uv(const u8 *payload)
+{
+	int mv = (payload[2] << 8) | payload[3];
+
+	return mv >= 2000 && mv <= 5000 ? mv * 1000 : 0;
 }
 
 #endif

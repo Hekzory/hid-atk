@@ -3,13 +3,23 @@
 [![CI](https://github.com/Hekzory/hid-atk/actions/workflows/ci.yml/badge.svg)](https://github.com/Hekzory/hid-atk/actions/workflows/ci.yml)
 [![Kernel coverage](https://raw.githubusercontent.com/Hekzory/hid-atk/badges/coverage.svg)](https://github.com/Hekzory/hid-atk/actions/workflows/ci.yml)
 
-A Linux HID driver that exposes the battery level and charging state of supported ATK mice through the kernel's `power_supply` interface. UPower and desktops such as KDE Plasma can then display the battery alongside other devices.
+A Linux HID driver that exposes the charge level, charging state, battery voltage and wireless link state of supported ATK mice through the kernel's `power_supply` interface. UPower and desktops such as KDE Plasma can then display the battery alongside other devices.
 
 ## Scope
 
 Each feature must benefit an existing application or maintained library through a documented Linux interface. Battery reporting qualifies because UPower reads `power_supply` and KDE Plasma displays the result. Additional features are welcome when an existing consumer can use them. A private sysfs knob that would require a new client is out of scope.
 
 For example, adding a polling-rate setting would require evidence that an existing application can discover and use the proposed interface. The ability to read or write the rate over HID alone is insufficient.
+
+## What works
+
+| Capability | Linux interface | Existing consumer |
+| --- | --- | --- |
+| Battery percentage and charging state | `power_supply` capacity and status | UPower and KDE Plasma |
+| Cell voltage | `voltage_now` in µV, hwmon `in0_input` in mV | lm-sensors (`sensors -u`, in volts) |
+| Wireless link | Receiver battery's `online` attribute | UPower hides disconnected devices and restores them on reconnect |
+
+Voltage in hwmon requires `CONFIG_POWER_SUPPLY_HWMON`. Link state describes connectivity, not signal strength. The receiver cannot distinguish sleep from switching the mouse off.
 
 ## Supported hardware
 
@@ -38,16 +48,21 @@ Wake the mouse, wait a few seconds, then run:
 ```sh
 dkms status
 cat /sys/class/power_supply/atk-*-battery/uevent
-upower -e | grep battery_atk
+upower -e | grep '_atk_'
+sensors -u | grep -A3 '^atk_'
 ```
 
-The battery should have `SCOPE=Device` and a capacity from 0 to 100. UPower is optional. On CachyOS 7.3.8 with UPower 1.91.5 and KDE Solid 6.33, the wireless receiver reported 65% discharging and the wired mouse reported 80% charging. UPower classified both as keyboards because they also expose a keyboard interface for macros. This affects the device category.
+The D-Bus path can change when UPower restores a device. Match the native path or model instead of assuming a fixed device category.
+
+The battery should have `SCOPE=Device` and a capacity from 0 to 100. UPower and lm-sensors are optional. On CachyOS 7.3.8 with UPower 1.91.5 and KDE Solid 6.33, the wireless receiver reported 65% discharging and the wired mouse reported 80% charging. UPower classified both as keyboards because they also expose a keyboard interface for macros. This affects the device category.
 
 ## How it works
 
-The module binds to the device's HID interfaces and keeps standard HID input and hidraw access. Only USB interface 1 receives queries. The driver checks for 16-byte input and output payloads on report `0x08`, then requests the model identity and battery roughly once per minute. It never changes profiles, pairing or firmware. No additional daemon or hidraw permission rule is needed.
+The module binds to the device's HID interfaces and keeps standard HID input and hidraw access. Only USB interface 1 receives queries. The driver checks for 16-byte input and output payloads on report `0x08`. While connected, it checks the paired model and reads the battery roughly once per minute. The receiver also reports the radio link state. It never changes profiles, pairing or firmware. No additional daemon or hidraw permission rule is needed.
 
-While the mouse sleeps, the last sample can remain visible through two missed polls. After three consecutive misses the battery disappears until a valid reply arrives. A sleeping mouse can take up to a minute to reappear. An unsupported mouse on a matching receiver will still use this driver's standard HID input path.
+After two explicit offline replies 10 seconds apart, the driver sets `online=0`, keeps the last charge percentage in sysfs and stops reporting live voltage. It checks for reconnection every 10 seconds. An unanswered battery or identity request triggers a retry. Three consecutive misses remove the battery until a valid sample arrives. A timeout alone never sets `online=0`.
+
+An unsupported mouse on a matching receiver will still use this driver's standard HID input path.
 
 ## Build and test locally
 

@@ -13,6 +13,7 @@
 #include <unistd.h>
 
 static int fd;
+static int wireless;
 
 static void request(uint8_t cmd)
 {
@@ -29,13 +30,30 @@ static void reply(uint8_t cmd, uint8_t a, uint8_t b, int corrupt)
 {
 	uint8_t data[17] = { 8, cmd, 0, 0, 0, 2, a, b };
 
-	data[16] = 0x55 - 8 - cmd - 2 - a - b + corrupt;
+	if (cmd == 3)
+		data[5] = 1;
+	if (cmd == 4) {
+		data[8] = 0x0f;
+		data[9] = 0xb1;
+	}
+	data[16] = 0x55 + corrupt;
+	for (int i = 0; i < 16; i++)
+		data[16] -= data[i];
 	assert(write(fd, data, sizeof(data)) == 17);
+}
+
+static void identity_request(void)
+{
+	if (wireless) {
+		request(3);
+		reply(3, 1, 0, 0);
+	}
+	request(0x10);
 }
 
 static void identify(void)
 {
-	request(0x10);
+	identity_request();
 	reply(0x10, 1, 3, 0);
 	request(4);
 }
@@ -45,7 +63,11 @@ static void expect(const char *property, const char *value)
 	char path[256], buf[128];
 	glob_t paths = { 0 };
 
-	snprintf(path, sizeof(path), "/sys/class/power_supply/atk-*-battery/%s", property);
+	if (property[0] == '/')
+		snprintf(path, sizeof(path), "%s", property);
+	else
+		snprintf(path, sizeof(path), "/sys/class/power_supply/atk-*-battery/%s",
+			 property);
 	for (int i = 0; i < 100; i++) {
 		int rc = glob(path, 0, NULL, &paths);
 
@@ -92,15 +114,17 @@ static void check_pointer(void)
 	close(mouse);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+	assert(argc == 2);
+	wireless = !strcmp(argv[1], "0x11d9");
 	setbuf(stdout, NULL);
 	fd = open("/dev/hidg1", O_RDWR);
 	assert(fd >= 0);
 	puts("ATK: unknown model");
-	request(0x10);
+	identity_request();
 	reply(0x10, 1, 0xff, 0);
-	request(0x10);
+	identity_request();
 	expect("capacity", NULL);
 	reply(0x10, 1, 3, 0);
 	request(4);
@@ -111,6 +135,24 @@ int main(void)
 	expect("present", "1");
 	expect("status", "Discharging");
 	check_pointer();
+	expect("voltage_now", "4017000");
+	expect("/sys/class/power_supply/atk-*-battery/hwmon*/in0_input", "4017");
+	expect("online", wireless ? "1" : NULL);
+	if (wireless) {
+		puts("ATK: confirm link loss, keep the sample and recover");
+		request(3);
+		reply(3, 0, 0, 0);
+		request(3);
+		expect("online", "1");
+		reply(3, 0, 0, 0);
+		expect("online", "0");
+		expect("capacity", "65");
+		expect("status", "Unknown");
+		identify();
+		reply(4, 65, 0, 0);
+		expect("online", "1");
+		expect("voltage_now", "4017000");
+	}
 
 	puts("ATK: charging and full");
 	identify();
@@ -124,9 +166,9 @@ int main(void)
 	puts("ATK: corrupt response and two timeouts");
 	identify();
 	reply(4, 0, 0, 1);
-	request(0x10);
+	identity_request();
 	expect("capacity", "100");
-	request(0x10);
+	identity_request();
 	expect("capacity", "100");
 	expect("capacity", NULL);
 
@@ -134,7 +176,7 @@ int main(void)
 	identify();
 	reply(4, 21, 0, 0);
 	expect("capacity", "21");
-	request(0x10);
+	identity_request();
 	reply(0x10, 1, 0xff, 0);
 	expect("capacity", NULL);
 	identify();
