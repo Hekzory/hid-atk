@@ -1,0 +1,28 @@
+# Adding a mouse or receiver
+
+## Request support
+
+Open a GitHub issue with the model printed on the mouse, the connection mode, `uname -r`, the relevant line from `lsusb`, and the battery reading from the manufacturer's utility if available. Include the mouse and receiver firmware versions if known. Treat wired USB, wireless receivers and Bluetooth as separate transports.
+
+Remove serial numbers, hostnames and account details from logs. A short excerpt from `journalctl -k -b --no-pager -n 100` is enough. Avoid full input traces, which can contain keystrokes.
+
+## Confirm the protocol
+
+1. Identify the vendor interface and inspect its HID report descriptor. For the supported receiver, interface 1 exposes report ID `0x08` with 16-byte input and output payloads.
+2. Confirm the protocol from vendor documentation or a capture of your own device's battery queries. Only use commands known to be reads for that device. A shared vendor ID or product name is insufficient evidence.
+3. For the existing Compx protocol, the 17-byte frame includes the report ID. Byte 1 is the command, byte 5 the payload length and bytes 6 and 7 the first two values. All bytes sum to `0x55` modulo 256. The identity response (`0x10`) supplies CID and MID. The power response (`0x04`) supplies percent and charging flag.
+4. Compare readings with the device utility. Include the two sanitized replies and the test results in the pull request. Identify anything you could not test.
+
+## Change the driver
+
+- For a new model on the existing receiver, add its verified CID, MID and display name to `atk_models` in `atk-protocol.h`. Add the captured replies as fixtures in `tests/protocol.c` and update the support table in `README.md`.
+- For a new receiver, add an exact VID/PID to `atk_devices` in `hid-atk-battery.c` only after confirming compatibility. The driver binds to every HID interface on that USB ID. Check that the model IDs have the same meaning across supported receivers. If they collide, scope the lookup by receiver first.
+- Keep unknown models out of the battery list. Preserve pointer, keyboard, media keys and hidraw. Keep all device commands read-only.
+
+## Validate
+
+Run `make test` and `make W=1` (add `LLVM=1` for a Clang kernel). Test the local module using the README instructions with a backup input device available.
+
+Check the model, capacity and status in sysfs and UPower. Exercise movement, wheel, buttons, sleep/wake, unplug/replug and module removal. Check charging if the transport permits it. Confirm the battery disappears on receiver removal and normal input returns after unloading. Report the tested kernel and firmware, and distinguish physical tests from sample-based tests.
+
+Submit a focused pull request explaining the hardware, change and verification. Leave release version changes to the maintainer. Contributions use GPL-2.0-only.

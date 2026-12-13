@@ -1,0 +1,56 @@
+# hid-atk-battery
+
+A Linux HID driver that exposes the battery level and charging state of supported ATK mice through the kernel's `power_supply` interface. UPower and desktops such as KDE Plasma can then display the battery alongside other devices.
+
+## Supported hardware
+
+| Mouse | Connection | USB VID:PID | CID/MID |
+| --- | --- | --- | --- |
+| ATK Dragonfly A9 Ultimate | Compx Wireless mouse 8k dongle-L, 2.4 GHz | `373b:11d9` | `1,3` |
+
+Several mice share this receiver ID. The driver checks the paired model before reporting a battery. Only the listed wireless connection has been tested. See [CONTRIBUTING.md](CONTRIBUTING.md) to request or add a model.
+
+## Arch Linux and CachyOS
+
+Install the headers that match your kernel, such as `linux-headers`, `linux-lts-headers` or `linux-cachyos-headers`. Review and install [hid-atk-battery-dkms from the AUR](https://aur.archlinux.org/packages/hid-atk-battery-dkms). With paru, for example:
+
+```sh
+paru -S hid-atk-battery-dkms
+sudo modprobe hid-atk-battery
+```
+
+The USB ID alias enables automatic loading when you plug in the receiver. A driver change can briefly interrupt mouse input. If your kernel enforces module signatures, configure DKMS signing with a trusted key before loading the module.
+
+## Verify
+
+Wake the mouse, wait a few seconds, then run:
+
+```sh
+dkms status
+cat /sys/class/power_supply/atk-*-battery/uevent
+upower -e | grep battery_atk
+```
+
+The battery should have `SCOPE=Device` and a capacity from 0 to 100. UPower is optional. On CachyOS 7.3.8 with UPower 1.91.5 and KDE Solid 6.33, the receiver reported 65% and the model name correctly. UPower classified it as a keyboard because the receiver also exposes a keyboard interface for macros. This affects the device category.
+
+## How it works
+
+The module binds to the receiver's HID interfaces and keeps standard HID input and hidraw access. Only USB interface 1 receives queries. The driver checks for 16-byte input and output payloads on report `0x08`, then requests the model identity and battery roughly once per minute. It never changes profiles, pairing or firmware. No additional daemon or hidraw permission rule is needed.
+
+While the mouse sleeps, the last sample can remain visible through two missed polls. After three consecutive misses the battery disappears until a valid reply arrives. A sleeping mouse can take up to a minute to reappear. An unsupported mouse on a matching receiver will still use this driver's standard HID input path.
+
+## Build and test locally
+
+```sh
+make test
+make                  # use make LLVM=1 for a Clang-built kernel
+sudo insmod ./hid-atk-battery.ko
+# Check the battery, pointer, buttons and scroll wheel.
+sudo rmmod hid_atk_battery
+```
+
+Use a spare input device while testing new kernel code. Loading an external module sets the kernel's out-of-tree taint flag until reboot. To remove the Arch package, unload the module and run `sudo pacman -R hid-atk-battery-dkms`. Reconnect the receiver if the generic driver does not rebind.
+
+## License
+
+GPL-2.0-only. Independent project, unaffiliated with ATK.

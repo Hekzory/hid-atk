@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "../atk-protocol.h"
+
+static void checksum(u8 *p)
+{
+	u8 sum = 0;
+
+	for (int i = 0; i < ATK_SIZE - 1; ++i)
+		sum += p[i];
+	p[ATK_SIZE - 1] = ATK_SUM - sum;
+}
+
+int main(void)
+{
+	/* Replies captured on an A9 Ultimate with a 373b:11d9 receiver. */
+	const u8 id[] = {
+		8, 0x10, 0, 0, 0, 3, 1, 3, 0x51, 0, 0, 0, 0, 0, 0, 0, 0xe5
+	};
+	u8 power[] = {
+		8, 4, 0, 0, 0, 2, 0x41, 0, 0x0f, 0xb1, 0, 0, 0, 0, 0, 0, 0x46
+	};
+
+	assert(atk_valid_reply(id, sizeof(id), ATK_IDENTITY));
+	assert(!strcmp(atk_find_model(id[6], id[7])->name, "ATK A9 Ultimate"));
+	assert(!atk_find_model(0xff, 0xff));
+	for (size_t i = 0; i < ARRAY_SIZE(atk_models); ++i)
+		assert(atk_find_model(atk_models[i].cid, atk_models[i].mid) ==
+		       &atk_models[i]);
+
+	assert(atk_valid_reply(power, sizeof(power), ATK_POWER));
+	assert(power[6] == 65 && power[7] == 0);
+	assert(!atk_valid_reply(power, ATK_SIZE, ATK_IDENTITY));
+	for (int i = 0; i < ATK_SIZE; ++i) {
+		assert(!atk_valid_reply(power, i, ATK_POWER));
+		power[i] ^= 1;
+		assert(!atk_valid_reply(power, ATK_SIZE, ATK_POWER));
+		power[i] ^= 1;
+	}
+	assert(!atk_valid_reply(power, ATK_SIZE + 1, ATK_POWER));
+	for (int i = 0; i <= 255; ++i) {
+		power[6] = i;
+		checksum(power);
+		assert(atk_valid_reply(power, ATK_SIZE, ATK_POWER) == (i <= 100));
+	}
+	power[6] = 70;
+	for (int i = 0; i <= 255; ++i) {
+		power[7] = i;
+		checksum(power);
+		assert(atk_valid_reply(power, ATK_SIZE, ATK_POWER) == (i <= 1));
+	}
+	power[7] = 1;
+	for (int i = 0; i <= 255; ++i) {
+		power[5] = i;
+		checksum(power);
+		assert(atk_valid_reply(power, ATK_SIZE, ATK_POWER) ==
+		       (i >= 2 && i <= 10));
+	}
+	puts("ATK protocol tests passed");
+	return 0;
+}
