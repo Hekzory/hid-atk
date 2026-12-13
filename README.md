@@ -1,6 +1,12 @@
-# hid-atk-battery
+# hid-atk
 
 A Linux HID driver that exposes the battery level and charging state of supported ATK mice through the kernel's `power_supply` interface. UPower and desktops such as KDE Plasma can then display the battery alongside other devices.
+
+## Scope
+
+Each feature must benefit an existing application or maintained library through a documented Linux interface. Battery reporting qualifies because UPower reads `power_supply` and KDE Plasma displays the result. Additional features are welcome when an existing consumer can use them. A private sysfs knob that would require a new client is out of scope.
+
+For example, adding a polling-rate setting would require evidence that an existing application can discover and use the proposed interface. The ability to read or write the rate over HID alone is insufficient.
 
 ## Supported hardware
 
@@ -12,11 +18,11 @@ Several mice share this receiver ID. The driver checks the paired model before r
 
 ## Arch Linux and CachyOS
 
-Install the headers that match your kernel, such as `linux-headers`, `linux-lts-headers` or `linux-cachyos-headers`. Review and install [hid-atk-battery-dkms from the AUR](https://aur.archlinux.org/packages/hid-atk-battery-dkms). With paru, for example:
+Install the headers that match your kernel, such as `linux-headers`, `linux-lts-headers` or `linux-cachyos-headers`. Review and install [hid-atk-dkms from the AUR](https://aur.archlinux.org/packages/hid-atk-dkms). With paru, for example:
 
 ```sh
-paru -S hid-atk-battery-dkms
-sudo modprobe hid-atk-battery
+paru -S hid-atk-dkms
+sudo modprobe hid-atk
 ```
 
 The USB ID alias enables automatic loading when you plug in the receiver. A driver change can briefly interrupt mouse input. If your kernel enforces module signatures, configure DKMS signing with a trusted key before loading the module.
@@ -44,12 +50,12 @@ While the mouse sleeps, the last sample can remain visible through two missed po
 ```sh
 make test
 make                  # use make LLVM=1 for a Clang-built kernel
-sudo insmod ./hid-atk-battery.ko
+sudo insmod ./hid-atk.ko
 # Check the battery, pointer, buttons and scroll wheel.
-sudo rmmod hid_atk_battery
+sudo rmmod hid_atk
 ```
 
-Use a spare input device while testing new kernel code. Loading an external module sets the kernel's out-of-tree taint flag until reboot. To remove the Arch package, unload the module and run `sudo pacman -R hid-atk-battery-dkms`. Reconnect the receiver if the generic driver does not rebind.
+Use a spare input device while testing new kernel code. Loading an external module sets the kernel's out-of-tree taint flag until reboot. To remove the Arch package, unload the module and run `sudo pacman -R hid-atk-dkms`. Reconnect the receiver if the generic driver does not rebind.
 
 ## License
 

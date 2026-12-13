@@ -1,4 +1,16 @@
-# Adding a mouse or receiver
+# Contributing to hid-atk
+
+## Propose a capability
+
+For a new capability, include all of the following in the issue or pull request:
+
+- Name an existing, maintained application or library and the user-visible benefit. Link to the relevant documentation or code.
+- Identify the Linux interface and units it already consumes. Explain how the application discovers the device and the property.
+- Provide reproducible steps and results with that application or library, including its version. Verify the actual behavior beyond the presence of a sysfs file.
+- Describe the hardware and transport tested, failure behavior and interaction with other HID clients.
+
+For example, `POWER_SUPPLY_PROP_CAPACITY` feeds UPower and the Plasma battery panel. A new vendor-specific attribute with no existing consumer does not qualify. If the consumer also needs a change, establish support there first.
+
 
 ## Request support
 
@@ -16,7 +28,7 @@ Remove serial numbers, hostnames and account details from logs. A short excerpt 
 ## Change the driver
 
 - For a new model on the existing receiver, add its verified CID, MID and display name to `atk_models` in `atk-protocol.h`. Add the captured replies as fixtures in `tests/protocol.c` and update the support table in `README.md`.
-- For a new receiver, add an exact VID/PID to `atk_devices` in `hid-atk-battery.c` only after confirming compatibility. The driver binds to every HID interface on that USB ID. Check that the model IDs have the same meaning across supported receivers. If they collide, scope the lookup by receiver first.
+- For a new receiver, add an exact VID/PID to `atk_devices` in `hid-atk.c` only after confirming compatibility. The driver binds to every HID interface on that USB ID. Check that the model IDs have the same meaning across supported receivers. If they collide, scope the lookup by receiver first.
 - Keep unknown models out of the battery list. Preserve pointer, keyboard, media keys and hidraw. Keep all device commands read-only.
 
 ## Validate

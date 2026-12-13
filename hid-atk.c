@@ -270,7 +270,7 @@ static const struct hid_device_id atk_devices[] = {
 MODULE_DEVICE_TABLE(hid, atk_devices);
 
 static struct hid_driver atk_driver = {
-	.name = "hid-atk-battery",
+	.name = "hid-atk",
 	.id_table = atk_devices,
 	.probe = atk_probe,
 	.remove = atk_remove,

@@ -27,6 +27,7 @@ int main(void)
 	assert(atk_valid_reply(id, sizeof(id), ATK_IDENTITY));
 	assert(!strcmp(atk_find_model(id[6], id[7])->name, "ATK A9 Ultimate"));
 	assert(!atk_find_model(0xff, 0xff));
+	assert(!atk_find_model(1, 0xff));
 	for (size_t i = 0; i < ARRAY_SIZE(atk_models); ++i)
 		assert(atk_find_model(atk_models[i].cid, atk_models[i].mid) ==
 		       &atk_models[i]);
