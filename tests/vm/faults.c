@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* Only linked into the fault-injection copy in the guest initramfs. */
+#include <linux/hid.h>
+#include <linux/power_supply.h>
+
+/* Keep the linker wrappers type-checked against the kernel being tested. */
+typeof(hid_hw_open) __real_hid_hw_open, __wrap_hid_hw_open;
+typeof(power_supply_register) __real_power_supply_register, __wrap_power_supply_register;
+
+int __wrap_hid_hw_open(struct hid_device *hid)
+{
+	if (hid->product == 0x11d9)
+		return -EIO;
+	return __real_hid_hw_open(hid);
+}
+
+struct power_supply *__wrap_power_supply_register(struct device *parent,
+		const struct power_supply_desc *desc, const struct power_supply_config *cfg)
+{
+	/* The guest attaches a single wired mouse with one polling worker. */
+	static bool failed;
+
+	if (!failed) {
+		failed = true;
+		return ERR_PTR(-ENOMEM);
+	}
+	return __real_power_supply_register(parent, desc, cfg);
+}

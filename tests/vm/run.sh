@@ -10,6 +10,16 @@ mkdir -p "$root"/{bin,dev,proc,sys} "$tmp/module"
 cp Makefile dkms.conf atk-protocol.h hid-atk.c "$tmp/module/"
 make -C "$kernel" M="$tmp/module" W=1 GCOV_PROFILE=y modules
 cp "$tmp/module/hid-atk.ko" "$root/"
+# Keep the first pass unmodified. Relink the same instrumented object so
+# kernel gcov accumulates both loads under the same path and counters.
+mkdir "$tmp/faults"
+cp "$tmp/module/hid-atk.o" "$tmp/faults/driver.o"
+cp tests/vm/{Kbuild,faults.c,resume.c} "$tmp/faults/"
+make -C "$kernel" M="$tmp/faults" W=1 modules
+cp "$tmp/faults/hid-atk.ko" "$root/faults.ko"
+if [[ -f "$tmp/faults/resume.ko" ]]; then
+    cp "$tmp/faults/resume.ko" "$root/"
+fi
 cp "$(command -v busybox)" "$root/bin/"
 ln -s busybox "$root/bin/sh"
 cp tests/vm/init "$root/init"

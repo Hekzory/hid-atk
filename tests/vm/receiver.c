@@ -26,12 +26,10 @@ static void request(uint8_t cmd)
 	assert(!memcmp(data, expected, sizeof(expected)));
 }
 
-static void reply(uint8_t cmd, uint8_t a, uint8_t b, int corrupt)
+static void reply_frame(uint8_t cmd, uint8_t len, uint8_t a, uint8_t b, int corrupt)
 {
-	uint8_t data[17] = { 8, cmd, 0, 0, 0, 2, a, b };
+	uint8_t data[17] = { 8, cmd, 0, 0, 0, len, a, b };
 
-	if (cmd == 3)
-		data[5] = 1;
 	if (cmd == 4) {
 		data[8] = 0x0f;
 		data[9] = 0xb1;
@@ -40,6 +38,11 @@ static void reply(uint8_t cmd, uint8_t a, uint8_t b, int corrupt)
 	for (int i = 0; i < 16; i++)
 		data[16] -= data[i];
 	assert(write(fd, data, sizeof(data)) == 17);
+}
+
+static void reply(uint8_t cmd, uint8_t a, uint8_t b, int corrupt)
+{
+	reply_frame(cmd, cmd == 3 ? 1 : 2, a, b, corrupt);
 }
 
 static void identity_request(void)
@@ -116,11 +119,32 @@ static void check_pointer(void)
 
 int main(int argc, char **argv)
 {
-	assert(argc == 2);
+	assert(argc == 3);
 	wireless = !strcmp(argv[1], "0x11d9");
 	setbuf(stdout, NULL);
 	fd = open("/dev/hidg1", O_RDWR);
 	assert(fd >= 0);
+	if (!strcmp(argv[2], "faults")) {
+		if (wireless) {
+			struct pollfd pfd = { .fd = fd, .events = POLLIN };
+
+			puts("ATK: failed vendor open preserves pointer, no polling");
+			assert(poll(&pfd, 1, 3000) == 0);
+			expect("capacity", NULL);
+		} else {
+			puts("ATK: registration fails once, next poll recovers");
+			identify();
+			reply(4, 77, 1, 0);
+			identify();
+			expect("capacity", NULL);
+			reply(4, 78, 1, 0);
+			expect("capacity", "78");
+			expect("status", "Charging");
+		}
+		check_pointer();
+		close(fd);
+		return 0;
+	}
 	puts("ATK: unknown model");
 	identity_request();
 	reply(0x10, 1, 0xff, 0);
@@ -138,6 +162,15 @@ int main(int argc, char **argv)
 	expect("voltage_now", "4017000");
 	expect("/sys/class/power_supply/atk-*-battery/hwmon*/in0_input", "4017");
 	expect("online", wireless ? "1" : NULL);
+	puts("ATK: ignore truncated identity and invalid charge with valid checksums");
+	identity_request();
+	reply_frame(0x10, 1, 1, 0xff, 0);
+	identify();
+	expect("capacity", "65");
+	reply(4, 101, 1, 0);
+	identify();
+	expect("capacity", "65");
+	reply(4, 65, 0, 0);
 	if (wireless) {
 		puts("ATK: confirm link loss, keep the sample and recover");
 		request(3);

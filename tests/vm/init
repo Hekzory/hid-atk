@@ -25,19 +25,33 @@ echo 1 > functions/hid.vendor/no_out_endpoint
 printf '\006\002\377\011\002\241\001\205\010\025\000\046\377\000\165\010\225\020\011\002\201\000\011\002\221\000\300' > functions/hid.vendor/report_desc
 ln -s functions/hid.mouse configs/c.1/
 ln -s functions/hid.vendor configs/c.1/
-for product in 0x11d9 0x11b6; do
-    echo "ATK: testing $product"
+exercise() {
+    product=$1
+    echo "ATK: testing $product ($2)"
     echo "$product" > idProduct
     ls /sys/class/udc > UDC
     # Allow the host to configure the endpoints after reconnecting.
     sleep 1
-    /receiver "$product"
+    if [ "$2" = normal ] && [ -f /resume.ko ]; then
+        echo "ATK: reset-resume callbacks"
+        insmod /resume.ko
+        rmmod resume
+    fi
+    /receiver "$product" "$2"
     echo '' > UDC
     sleep 1
     for path in /sys/class/power_supply/atk-*-battery; do
         if [ -e "$path" ]; then echo 'Battery survived disconnect'; exit 1; fi
     done
-done
+}
+exercise 0x11d9 normal
+exercise 0x11b6 normal
+rmmod hid_atk
+insmod /faults.ko
+exercise 0x11d9 faults
+dmesg | grep -F 'battery interface open failed: -5'
+exercise 0x11b6 faults
+dmesg | grep -F 'battery registration failed: -12'
 rmmod hid_atk
 data=$(find /sys/kernel/debug/gcov -name hid-atk.gcda)
 test -f "$data"

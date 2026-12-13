@@ -51,4 +51,8 @@ tests/vm/build-kernel.sh stable   # repeat with longterm in a fresh directory
 tests/vm/run.sh
 ```
 
-QEMU boots a minimal kernel with dummy_hcd and USB HID gadgets for both USB IDs. The test loads the real module inside the guest, checks pointer events, battery properties, hwmon voltage and link transitions, simulates bad replies and timeouts, then disconnects the device and unloads the driver. The badge reports executable lines in the module and its protocol header measured by kernel gcov on each kernel. The badge updates only after successful runs on main.
+QEMU boots a minimal kernel with dummy_hcd and USB HID gadgets for both USB IDs. The test loads the real module inside the guest, checks pointer events, battery properties, hwmon voltage and link transitions, simulates bad replies and timeouts, then disconnects the device and unloads the driver. On kernels that provide `hidinput_reset_resume`, a guest helper invokes the driver's reset-resume callbacks before the pointer and battery checks. This tests callback handling without suspending the VM.
+
+A second pass relinks the same instrumented driver object with test-only wrappers for `hid_hw_open` and `power_supply_register`. It verifies that input survives an unavailable vendor interface and battery registration recovers after an allocation failure. The wrappers and helper stay in the VM test build.
+
+The badge reports executable lines in the module and its protocol header measured by kernel gcov on each kernel. The badge updates only after successful runs on main.

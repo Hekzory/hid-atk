@@ -25,6 +25,10 @@ covered = sum(count > 0 for count in counts.values())
 percent = f"{100 * covered / len(counts):.1f}"
 summary = f"Kernel module line coverage: {covered}/{len(counts)} ({percent}%)"
 print(summary)
+for source in sorted(sources):
+    missed = sorted(n for (name, n), hits in counts.items() if name == source and not hits)
+    if missed:
+        print(f"{source} uncovered lines: {', '.join(map(str, missed))}")
 if os.environ.get("GITHUB_STEP_SUMMARY"):
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
         print(summary, file=out)
