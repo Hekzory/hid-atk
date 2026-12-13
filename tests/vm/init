@@ -1,0 +1,48 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+set -eu
+export PATH=/bin
+/bin/busybox --install -s /bin
+mount -t devtmpfs devtmpfs /dev
+exec </dev/console >/dev/console 2>&1
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t configfs configfs /sys/kernel/config
+mount -t debugfs debugfs /sys/kernel/debug
+insmod /hid-atk.ko
+
+# dummy_hcd connects these gadget interfaces to the guest's USB host.
+mkdir /sys/kernel/config/usb_gadget/atk
+cd /sys/kernel/config/usb_gadget/atk
+echo 0x373b > idVendor
+mkdir configs/c.1 functions/hid.mouse functions/hid.vendor
+echo 3 > functions/hid.mouse/report_length
+# Mouse, three buttons and relative X/Y.
+printf '\005\001\011\002\241\001\011\001\241\000\005\011\031\001\051\003\025\000\045\001\225\003\165\001\201\002\225\001\165\005\201\001\005\001\011\060\011\061\025\201\045\177\165\010\225\002\201\006\300\300' > functions/hid.mouse/report_desc
+echo 17 > functions/hid.vendor/report_length
+echo 1 > functions/hid.vendor/no_out_endpoint
+# Vendor page FF02, report 8, 16 bytes in and out.
+printf '\006\002\377\011\002\241\001\205\010\025\000\046\377\000\165\010\225\020\011\002\201\000\011\002\221\000\300' > functions/hid.vendor/report_desc
+ln -s functions/hid.mouse configs/c.1/
+ln -s functions/hid.vendor configs/c.1/
+for product in 0x11d9 0x11b6; do
+    echo "ATK: testing $product"
+    echo "$product" > idProduct
+    ls /sys/class/udc > UDC
+    # Allow the host to configure the endpoints after reconnecting.
+    sleep 1
+    /receiver
+    echo '' > UDC
+    sleep 1
+    for path in /sys/class/power_supply/atk-*-battery; do
+        if [ -e "$path" ]; then echo 'Battery survived disconnect'; exit 1; fi
+    done
+done
+rmmod hid_atk
+data=$(find /sys/kernel/debug/gcov -name hid-atk.gcda)
+test -f "$data"
+echo GCOV-BEGIN
+base64 "$data"
+echo GCOV-END
+echo ATK-VM-PASS
+reboot -f

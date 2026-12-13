@@ -1,5 +1,8 @@
 # hid-atk
 
+[![CI](https://github.com/Hekzory/hid-atk/actions/workflows/ci.yml/badge.svg)](https://github.com/Hekzory/hid-atk/actions/workflows/ci.yml)
+[![Kernel coverage](https://raw.githubusercontent.com/Hekzory/hid-atk/badges/coverage.svg)](https://github.com/Hekzory/hid-atk/actions/workflows/ci.yml)
+
 A Linux HID driver that exposes the battery level and charging state of supported ATK mice through the kernel's `power_supply` interface. UPower and desktops such as KDE Plasma can then display the battery alongside other devices.
 
 ## Scope
@@ -61,3 +64,11 @@ Use a spare input device while testing new kernel code. Loading an external modu
 ## License
 
 GPL-2.0-only. Independent project, unaffiliated with ATK.
+
+## Warranty and support
+
+The driver is small and only requests device information. The author does not expect problems in normal use, but kernel modules run with full system privileges. Bugs can interrupt input, destabilize the system or cause data loss. Keep a backup input device available when testing.
+
+This software is provided **as is**, without warranty of any kind, including merchantability or fitness for a particular purpose. To the extent permitted by applicable law, the author and contributors accept no liability for damages arising from its use or inability to use it. See [GPLv2, sections 11 and 12](LICENSE).
+
+Bug reports, patches and improvements are welcome. The maintainer will review them as time permits. No response time, fix or ongoing support is guaranteed.

@@ -38,3 +38,17 @@ Run `make test` and `make W=1` (add `LLVM=1` for a Clang kernel). Test the local
 Check the model, capacity and status in sysfs and UPower. Exercise movement, wheel, buttons, sleep/wake, unplug/replug and module removal. Check charging if the transport permits it. Confirm the battery disappears on receiver removal and normal input returns after unloading. Report the tested kernel and firmware, and distinguish physical tests from sample-based tests.
 
 Submit a focused pull request explaining the hardware, change and verification. Leave release version changes to the maintainer. Contributions use GPL-2.0-only.
+
+## Reproduce CI
+
+Run `make sanitize CC=gcc` and `make sanitize CC=clang`. Both builds use ASan, UBSan and fatal compiler warnings.
+
+For each kernel series, use a fresh directory on an x86-64 Linux host with GCC, standard kernel build tools, jq, curl, cpio, static BusyBox, Python 3 and QEMU system x86 installed. The kernel build script configures the directory as a disposable test kernel. Do not point it at a system kernel tree.
+
+```sh
+export KERNEL_DIR="$(mktemp -d)/linux"
+tests/vm/build-kernel.sh stable   # repeat with longterm in a fresh directory
+tests/vm/run.sh
+```
+
+QEMU boots a minimal kernel with dummy_hcd and USB HID gadgets for both USB IDs. The test loads the real module inside the guest, checks pointer events and battery properties, simulates bad replies and timeouts, then disconnects the device and unloads the driver. The badge reports executable lines in the module and its protocol header measured by kernel gcov on each kernel. The badge updates only after successful runs on main.
