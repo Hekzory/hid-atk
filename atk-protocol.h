@@ -13,9 +13,17 @@ typedef uint8_t u8;
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 #endif
 
-#define ATK_RECEIVER_PID	0x11d9
-#define ATK_A9_PID		0x11b6
-#define ATK_F1_V2_PID		0x11e4
+/* Each exact USB VID/PID in atk_devices selects one transport. */
+enum atk_transport {
+	ATK_A9_USB	= 1 << 0,
+	ATK_F1_V2_USB	= 1 << 1,
+	ATK_DONGLE_8K	= 1 << 2,
+	VXE_R1_USB	= 1 << 3,
+	VXE_R1_BEKEN	= 1 << 4,
+	VXE_R1_NORDIC	= 1 << 5,
+};
+
+#define ATK_RECEIVERS (ATK_DONGLE_8K | VXE_R1_BEKEN | VXE_R1_NORDIC)
 
 #define ATK_REPORT_ID	0x08
 #define ATK_SIZE	17
@@ -25,31 +33,36 @@ typedef uint8_t u8;
 #define ATK_SUM		0x55
 
 struct atk_model {
-	unsigned int wired_pid;
+	unsigned int transports;
 	u8 cid;
 	u8 mid;
 	const char *name;
+	bool has_voltage;
 };
 
-/* Compx report 8 on this receiver or the matching wired product only. */
+/* CID/MID pairs can collide across product families. */
 static const struct atk_model atk_models[] = {
-	{ ATK_A9_PID, 1, 3, "ATK A9 Ultimate" },
+	{ ATK_A9_USB | ATK_DONGLE_8K, 1, 3, "ATK A9 Ultimate", true },
 	/* F1 hardware unverified locally. See ACKNOWLEDGEMENTS.md. */
-	{ ATK_F1_V2_PID, 1, 8, "ATK F1 Ultimate 2.0" },
+	{ ATK_F1_V2_USB | ATK_DONGLE_8K, 1, 8, "ATK F1 Ultimate 2.0", true },
+	/* R1 SE+ hardware unverified. Bytes after the charge flag may be padding. */
+	{ VXE_R1_USB | VXE_R1_BEKEN | VXE_R1_NORDIC, 2, 32, "VXE R1 SE+", false },
 };
 
-static inline const struct atk_model *atk_find_model(unsigned int pid, u8 cid, u8 mid)
+static inline const struct atk_model *atk_find_model(enum atk_transport transport,
+						     u8 cid, u8 mid)
 {
 	size_t i;
 
 	for (i = 0; i < ARRAY_SIZE(atk_models); ++i)
-		if ((pid == ATK_RECEIVER_PID || pid == atk_models[i].wired_pid) &&
+		if ((atk_models[i].transports & transport) &&
 		    atk_models[i].cid == cid && atk_models[i].mid == mid)
 			return &atk_models[i];
 	return NULL;
 }
 
-static inline bool atk_valid_reply(const u8 *p, int len, u8 command)
+static inline bool atk_valid_reply(const u8 *p, int len, u8 command,
+				   enum atk_transport transport)
 {
 	u8 sum = 0;
 	int i;
@@ -63,8 +76,10 @@ static inline bool atk_valid_reply(const u8 *p, int len, u8 command)
 
 	if (sum != ATK_SUM)
 		return false;
+	/* The Beken receiver can include its three RF ID bytes in the length. */
 	if (command == ATK_LINK)
-		return p[5] == 1 && p[6] <= 1;
+		return p[6] <= 1 && (p[5] == 1 ||
+				    (transport == VXE_R1_BEKEN && p[5] == 4));
 	if (p[5] < 2)
 		return false;
 	if (command == ATK_POWER)

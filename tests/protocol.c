@@ -14,6 +14,44 @@ static void checksum(u8 *p)
 	p[ATK_SIZE - 1] = ATK_SUM - sum;
 }
 
+/* Synthetic frames with the identity and charge bytes reported by OpenMouse. */
+static void check_r1(void)
+{
+	const enum atk_transport r1[] = { VXE_R1_USB, VXE_R1_BEKEN, VXE_R1_NORDIC };
+	u8 id[ATK_SIZE] = { 8, 0x10, 0, 0, 0, 2, 2, 32 };
+	u8 power[ATK_SIZE] = { 8, 4, 0, 0, 0, 2, 0x5f, 1 };
+	u8 link[ATK_SIZE] = { 8, 3, 0, 0, 0, 4, 1, 0xaa, 0xbb, 0xcc };
+
+	checksum(id);
+	checksum(power);
+	for (size_t i = 0; i < ARRAY_SIZE(r1); ++i) {
+		const struct atk_model *model = atk_find_model(r1[i], id[6], id[7]);
+
+		assert(atk_valid_reply(id, sizeof(id), ATK_IDENTITY, r1[i]));
+		assert(model && !strcmp(model->name, "VXE R1 SE+"));
+		assert(!model->has_voltage);
+		assert(atk_valid_reply(power, sizeof(power), ATK_POWER, r1[i]));
+		assert(!atk_find_model(r1[i], 1, 3));
+		assert(!atk_find_model(r1[i], 1, 8));
+		assert(!atk_find_model(r1[i], 2, 29));
+		assert(!atk_find_model(r1[i], 2, 31));
+		assert(!atk_find_model(r1[i], 2, 116));
+	}
+	assert(!atk_find_model(ATK_DONGLE_8K, 2, 32));
+	assert(!atk_find_model(ATK_A9_USB, 2, 32));
+	assert(!atk_find_model(ATK_F1_V2_USB, 2, 32));
+	for (int len = 0; len <= 10; ++len) {
+		link[5] = len;
+		checksum(link);
+		assert(atk_valid_reply(link, sizeof(link), ATK_LINK, VXE_R1_BEKEN) ==
+		       (len == 1 || len == 4));
+		assert(atk_valid_reply(link, sizeof(link), ATK_LINK, VXE_R1_NORDIC) ==
+		       (len == 1));
+		assert(atk_valid_reply(link, sizeof(link), ATK_LINK, ATK_DONGLE_8K) ==
+		       (len == 1));
+	}
+}
+
 int main(void)
 {
 	/* Replies captured on an A9 Ultimate. Both transports report CID/MID 1,3. */
@@ -30,66 +68,63 @@ int main(void)
 	u8 link[ATK_SIZE] = { 8, 3, 0, 0, 0, 1, 1 };
 
 	checksum(link);
-	assert(atk_valid_reply(link, ATK_SIZE, ATK_LINK));
+	assert(atk_valid_reply(link, ATK_SIZE, ATK_LINK, ATK_DONGLE_8K));
 	link[6] = 0;
 	checksum(link);
-	assert(atk_valid_reply(link, ATK_SIZE, ATK_LINK));
+	assert(atk_valid_reply(link, ATK_SIZE, ATK_LINK, ATK_DONGLE_8K));
 	link[6] = 2;
 	checksum(link);
-	assert(!atk_valid_reply(link, ATK_SIZE, ATK_LINK));
+	assert(!atk_valid_reply(link, ATK_SIZE, ATK_LINK, ATK_DONGLE_8K));
 	link[5] = 0;
 	checksum(link);
-	assert(!atk_valid_reply(link, ATK_SIZE, ATK_LINK));
+	assert(!atk_valid_reply(link, ATK_SIZE, ATK_LINK, ATK_DONGLE_8K));
 
 	assert(atk_voltage_uv(wired + 6) == 4154000);
 	assert(atk_voltage_uv(power + 6) == 4017000);
 	assert(!atk_voltage_uv((u8[]){ 0, 0, 0, 0 }));
 	assert(!atk_voltage_uv((u8[]){ 0, 0, 0xff, 0xff }));
-	assert(atk_valid_reply(id, sizeof(id), ATK_IDENTITY));
-	assert(!strcmp(atk_find_model(ATK_RECEIVER_PID, id[6], id[7])->name, "ATK A9 Ultimate"));
-	assert(!atk_find_model(ATK_RECEIVER_PID, 0xff, 0xff));
-	assert(!atk_find_model(ATK_RECEIVER_PID, 1, 0xff));
+	assert(atk_valid_reply(id, sizeof(id), ATK_IDENTITY, ATK_DONGLE_8K));
+	assert(!strcmp(atk_find_model(ATK_DONGLE_8K, id[6], id[7])->name, "ATK A9 Ultimate"));
+	assert(!atk_find_model(ATK_DONGLE_8K, 0xff, 0xff));
+	assert(!atk_find_model(ATK_DONGLE_8K, 1, 0xff));
 	/* Synthetic F1 identity. USB product and CID/MID must agree. */
-	assert(!strcmp(atk_find_model(0x11d9, 1, 8)->name, "ATK F1 Ultimate 2.0"));
-	assert(!atk_find_model(0x11b6, 1, 8));
-	assert(!atk_find_model(0x11e4, 1, 3));
-	assert(!atk_find_model(0x129e, 1, 8));
-	assert(!atk_find_model(0x11d9, 2, 8));
-	for (size_t i = 0; i < ARRAY_SIZE(atk_models); ++i) {
-		const struct atk_model *m = &atk_models[i];
+	assert(!strcmp(atk_find_model(ATK_DONGLE_8K, 1, 8)->name, "ATK F1 Ultimate 2.0"));
+	assert(!atk_find_model(ATK_A9_USB, 1, 8));
+	assert(!atk_find_model(ATK_F1_V2_USB, 1, 3));
+	assert(!atk_find_model(0, 1, 8));
+	assert(!atk_find_model(ATK_DONGLE_8K, 2, 8));
+	assert(atk_find_model(ATK_A9_USB, 1, 3)->has_voltage);
+	assert(atk_find_model(ATK_F1_V2_USB, 1, 8)->has_voltage);
+	check_r1();
 
-		assert(atk_find_model(ATK_RECEIVER_PID, m->cid, m->mid) == m);
-		assert(atk_find_model(m->wired_pid, m->cid, m->mid) == m);
-	}
-
-	assert(atk_valid_reply(wired, sizeof(wired), ATK_POWER));
+	assert(atk_valid_reply(wired, sizeof(wired), ATK_POWER, ATK_A9_USB));
 	assert(wired[6] == 80 && wired[7] == 1);
-	assert(atk_valid_reply(power, sizeof(power), ATK_POWER));
+	assert(atk_valid_reply(power, sizeof(power), ATK_POWER, ATK_DONGLE_8K));
 	assert(power[6] == 65 && power[7] == 0);
-	assert(!atk_valid_reply(power, ATK_SIZE, ATK_IDENTITY));
+	assert(!atk_valid_reply(power, ATK_SIZE, ATK_IDENTITY, ATK_DONGLE_8K));
 	for (int i = 0; i < ATK_SIZE; ++i) {
-		assert(!atk_valid_reply(power, i, ATK_POWER));
+		assert(!atk_valid_reply(power, i, ATK_POWER, ATK_DONGLE_8K));
 		power[i] ^= 1;
-		assert(!atk_valid_reply(power, ATK_SIZE, ATK_POWER));
+		assert(!atk_valid_reply(power, ATK_SIZE, ATK_POWER, ATK_DONGLE_8K));
 		power[i] ^= 1;
 	}
-	assert(!atk_valid_reply(power, ATK_SIZE + 1, ATK_POWER));
+	assert(!atk_valid_reply(power, ATK_SIZE + 1, ATK_POWER, ATK_DONGLE_8K));
 	for (int i = 0; i <= 255; ++i) {
 		power[6] = i;
 		checksum(power);
-		assert(atk_valid_reply(power, ATK_SIZE, ATK_POWER) == (i <= 100));
+		assert(atk_valid_reply(power, ATK_SIZE, ATK_POWER, ATK_DONGLE_8K) == (i <= 100));
 	}
 	power[6] = 70;
 	for (int i = 0; i <= 255; ++i) {
 		power[7] = i;
 		checksum(power);
-		assert(atk_valid_reply(power, ATK_SIZE, ATK_POWER) == (i <= 1));
+		assert(atk_valid_reply(power, ATK_SIZE, ATK_POWER, ATK_DONGLE_8K) == (i <= 1));
 	}
 	power[7] = 1;
 	for (int i = 0; i <= 255; ++i) {
 		power[5] = i;
 		checksum(power);
-		assert(atk_valid_reply(power, ATK_SIZE, ATK_POWER) ==
+		assert(atk_valid_reply(power, ATK_SIZE, ATK_POWER, ATK_DONGLE_8K) ==
 		       (i >= 2 && i <= 10));
 	}
 	puts("ATK protocol tests passed");

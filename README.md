@@ -3,7 +3,7 @@
 [![CI](https://github.com/Hekzory/hid-atk/actions/workflows/ci.yml/badge.svg)](https://github.com/Hekzory/hid-atk/actions/workflows/ci.yml)
 [![Kernel coverage](https://raw.githubusercontent.com/Hekzory/hid-atk/badges/coverage.svg)](https://github.com/Hekzory/hid-atk/actions/workflows/ci.yml)
 
-A Linux HID driver for ATK mice and the Compx 8K Dongle-L. It reports the receiver's radio link through USB and publishes a battery for recognized mice through `power_supply`. UPower and KDE Plasma can display the charge alongside other devices.
+A Linux HID driver for ATK and VXE mice. It reports the receiver's radio link through USB and publishes a battery for recognized mice through `power_supply`. UPower and KDE Plasma can display the charge alongside other devices.
 
 ## Scope
 
@@ -16,7 +16,7 @@ For example, adding a polling-rate setting would require evidence that an existi
 | Capability | Linux interface | Existing consumer |
 | --- | --- | --- |
 | Battery percentage and charging state | `power_supply` capacity and status | UPower and KDE Plasma |
-| Cell voltage | `voltage_now` in µV, hwmon `in0_input` in mV | lm-sensors (`sensors -u`, in volts) |
+| Cell voltage on A9 and F1 | `voltage_now` in µV, hwmon `in0_input` in mV | lm-sensors (`sensors -u`, in volts) |
 | Receiver link, independently of mouse model | USB interface `wireless_status` | UPower uses the link to hide disconnected devices |
 | Recognized wireless mouse | Battery `online` attribute | UPower restores the battery after reconnect |
 
@@ -24,9 +24,12 @@ Voltage in hwmon requires `CONFIG_POWER_SUPPLY_HWMON`. Link state describes conn
 
 ## Supported hardware
 
-### Receiver
+### Receivers
 
-**Compx Wireless mouse 8k dongle-L (`373b:11d9`)** reports `connected` or `disconnected` for any paired model that uses the receiver's Compx link protocol. This was tested on receiver firmware 3.01, including with the mouse switched off. An unknown mouse retains standard HID input and link reporting. It gets no battery entry or desktop charge indicator.
+The driver reports `connected` or `disconnected` independently of the paired model. An unknown mouse retains standard HID input and link reporting. It gets no battery entry or desktop charge indicator.
+
+- Compx Wireless mouse 8k dongle-L (`373b:11d9`) was tested on firmware 3.01, including with the mouse switched off.
+- VXE 1 kHz receivers Beken (`373b:1085`) and Nordic (`3554:f58e`) are experimental. We tested both with virtual USB devices only.
 
 ### Mouse batteries
 
@@ -34,10 +37,15 @@ Voltage in hwmon requires `CONFIG_POWER_SUPPLY_HWMON`. Link state describes conn
 | --- | --- | --- | --- | --- |
 | ATK Dragonfly A9 Ultimate | `373b:11b6` | `373b:11d9` | `1,3` | Tested on hardware in both modes |
 | ATK F1 Ultimate 2.0 | `373b:11e4` | `373b:11d9` | `1,8` | Experimental, **hardware unverified** by this project |
+| VXE R1 SE+ | `3554:f58f` | `373b:1085`, `3554:f58e` | `2,32` | Experimental, **hardware unverified** by this project |
 
-See [Acknowledgements](ACKNOWLEDGEMENTS.md) for the hardware reports and protocol research behind these entries. Our F1 tests use synthetic HID devices. [Reports from F1 owners](CONTRIBUTING.md#request-support) are welcome, especially the USB interface, model ID and readings while charging.
+The R1 SE+ reports percentage and charging state. The driver omits voltage because the extra bytes may be padding. Only the listed CID/MID is enabled. Other R1 variants can share the USB IDs. The cable and Beken receiver also match `hid-pulsar`. Only one driver can bind to a given interface at a time.
+
+See [Acknowledgements](ACKNOWLEDGEMENTS.md) for the hardware reports and protocol research. [Reports from F1 and R1 SE+ owners](CONTRIBUTING.md#request-support) are welcome, especially the USB interface, model ID and readings while charging.
 
 ## Arch Linux and CachyOS
+
+VXE support is currently on `main` and is absent from v0.2.0. To try it, [build from source](#build-and-test-locally).
 
 Install the headers that match your kernel, such as `linux-headers`, `linux-lts-headers` or `linux-cachyos-headers`. Review and install [hid-atk-dkms from the AUR](https://aur.archlinux.org/packages/hid-atk-dkms). With paru, for example:
 
@@ -52,7 +60,7 @@ The driver loads automatically on connection or reboot. After a first installati
 For receiver link status, read the USB interface on the receiver. The file appears after the first connected reply or two consecutive offline replies.
 
 ```sh
-for iface in /sys/bus/hid/devices/0003:373B:11D9.*/..; do
+for iface in /sys/bus/hid/drivers/hid-atk/0003:*/..; do
     if [ -r "$iface/wireless_status" ]; then cat "$iface/wireless_status"; fi
 done
 ```
@@ -76,7 +84,7 @@ The module binds to the device's HID interfaces and keeps standard HID input and
 
 After two explicit offline replies 10 seconds apart, the receiver reports `disconnected`. An existing battery keeps its last percentage in sysfs with `online=0` and stops reporting live voltage. It checks for reconnection every 10 seconds. An unanswered battery or identity request triggers a retry. Three consecutive misses remove the battery until a valid sample arrives. A timeout alone never sets `online=0`.
 
-On reconnect, the driver discards the offline battery and checks the new identity before publishing a fresh sample. A wired mouse must match both its USB product and its CID/MID. Only recognized models receive battery requests.
+On reconnect, the driver discards the offline battery and checks the new identity before publishing a fresh sample. The CID/MID must match a known model for that exact USB vendor and product, on both cable and receiver. Only recognized models receive battery requests.
 
 ## Build and test locally
 
@@ -92,7 +100,7 @@ Use a spare input device while testing new kernel code. Loading an external modu
 
 ## License
 
-GPL-2.0-only. Independent project, unaffiliated with ATK.
+GPL-2.0-only. Independent project, unaffiliated with ATK or VXE.
 
 ## Warranty and support
 

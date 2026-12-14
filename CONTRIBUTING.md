@@ -20,16 +20,16 @@ Remove serial numbers, hostnames and account details from logs. A short excerpt 
 
 ## Confirm the protocol
 
-1. Identify the vendor interface and inspect its HID report descriptor. For the supported receiver, interface 1 uses application 0xff02/0x02 and exposes report ID `0x08` with 16-byte input and output payloads.
+1. Identify the vendor interface and inspect its HID report descriptor. For the supported receivers, interface 1 uses application 0xff02/0x02 and exposes report ID `0x08` with 16-byte input and output payloads.
 2. Confirm the protocol from vendor documentation or a capture of your own device's battery queries. Only use commands known to be reads for that device. A shared vendor ID or product name is insufficient evidence.
-3. For the existing Compx protocol, the 17-byte frame includes the report ID. Byte 1 is the command, byte 5 the payload length and bytes 6 and 7 the first two values. All bytes sum to `0x55` modulo 256. The identity response (`0x10`) supplies CID and MID. The power response (`0x04`) supplies percent and charging flag. On the A9, bytes 8 and 9 carry big-endian millivolts despite the reported length of two. Verify these bytes against measured readings for new hardware. The receiver link reply (`0x03`) carries one byte, zero for offline and one for online. Redact RF identifiers in any unused trailing bytes.
+3. For the existing Compx protocol, the 17-byte frame includes the report ID. Byte 1 is the command, byte 5 the payload length and bytes 6 and 7 the first two values. All bytes sum to `0x55` modulo 256. The identity response (`0x10`) supplies CID and MID. The power response (`0x04`) supplies percent and charging flag. On the A9, bytes 8 and 9 carry big-endian millivolts despite the reported length of two. Verify these bytes against measured readings for new hardware. The receiver link reply (`0x03`) starts with zero for offline or one for online. Record the declared length and redact any trailing RF identifier.
 4. Compare readings with the device utility. Include the two sanitized replies and the test results in the pull request. Identify anything you could not test.
 5. Credit external measurements in [ACKNOWLEDGEMENTS.md](ACKNOWLEDGEMENTS.md). Name the contributor or project, link to the specific revision and describe what it establishes for each transport. Keep research-only devices out of the support table.
 
 ## Change the driver
 
-- For a new model on the existing receiver, add its wired PID (zero for receiver-only support), verified CID, MID and display name to `atk_models` in `atk-protocol.h`. Only add a wired USB alias to `atk_devices` with separate evidence for that transport. Cite external measurements and mark models without local hardware validation as `hardware unverified`. Add the captured replies as fixtures in `tests/protocol.c` and update the support table in `README.md`.
-- For a new receiver, add an exact VID/PID to `atk_devices` in `hid-atk.c` only after confirming compatibility. The driver binds to every HID interface on that USB ID. Check that the model IDs have the same meaning across supported receivers. If they collide, scope the lookup by receiver first.
+- Add the supported transport flags, verified CID, MID and display name to `atk_models` in `atk-protocol.h`. Enable `has_voltage` only with measurements for every listed transport. Mark models without local hardware validation as `hardware unverified`. Add protocol fixtures to `tests/protocol.c`, exercise each transport in `tests/vm` and update the support table in `README.md`.
+- Give each new USB VID/PID its own `atk_transport` flag and map it in `atk_devices` in `hid-atk.c` only after confirming compatibility. Include receivers in `ATK_RECEIVERS`. The driver binds to every HID interface on that USB ID. Test that unrelated models sharing the USB ID or CID/MID do not receive power queries.
 - Keep receiver link reporting independent of the paired model. Test `wireless_status` before pairing, with an unknown model and after switching models. Keep unknown models out of the battery list. Preserve pointer, keyboard, media keys and hidraw. Keep all device commands read-only.
 
 ## Validate
@@ -52,7 +52,7 @@ tests/vm/build-kernel.sh stable   # repeat with longterm in a fresh directory
 tests/vm/run.sh
 ```
 
-QEMU boots a minimal kernel with dummy_hcd and USB HID gadgets for the receiver and both wired USB IDs. The test loads the real module inside the guest, checks pointer events, battery properties, hwmon voltage and link transitions, simulates bad replies and timeouts, then disconnects the device and unloads the driver. On kernels that provide `hidinput_reset_resume`, a guest helper invokes the driver's reset-resume callbacks before the pointer and battery checks. This tests callback handling without suspending the VM.
+QEMU boots a minimal kernel with dummy_hcd and USB HID gadgets for all supported receivers and wired USB IDs. The test loads the real module inside the guest, checks pointer events, battery properties, hwmon voltage and link transitions, simulates bad replies and timeouts, then disconnects the device and unloads the driver. On kernels that provide `hidinput_reset_resume`, a guest helper invokes the driver's reset-resume callbacks before the pointer and battery checks. This tests callback handling without suspending the VM.
 
 A second pass relinks the same instrumented driver object with test-only wrappers for `hid_hw_open` and `power_supply_register`. It verifies that input survives an unavailable vendor interface and battery registration recovers after an allocation failure. The wrappers and helper stay in the VM test build.
 

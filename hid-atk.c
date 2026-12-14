@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Receiver link and battery reporting for ATK mice using the Compx HID protocol. */
+/* Receiver link and battery reporting for ATK and VXE mice. */
 #include <linux/completion.h>
 #include <linux/hid.h>
 #include <linux/module.h>
@@ -33,19 +33,21 @@ struct atk_device {
 	u8 reply[4];
 	u8 *request;
 
+	enum atk_transport transport;
 	struct usb_interface *receiver; /* NULL on a wired mouse */
 	bool offline_pending;
 	struct atk_battery battery;
 };
 
-static enum power_supply_property atk_props[] = {
+/* The two optional properties bound the common range. */
+static const enum power_supply_property atk_props[] = {
+	POWER_SUPPLY_PROP_ONLINE, /* Receivers only */
 	POWER_SUPPLY_PROP_SCOPE,
 	POWER_SUPPLY_PROP_MODEL_NAME,
 	POWER_SUPPLY_PROP_PRESENT,
 	POWER_SUPPLY_PROP_CAPACITY,
 	POWER_SUPPLY_PROP_STATUS,
-	POWER_SUPPLY_PROP_VOLTAGE_NOW,
-	POWER_SUPPLY_PROP_ONLINE, /* Last, omitted for wired devices. */
+	POWER_SUPPLY_PROP_VOLTAGE_NOW, /* Only for models with known units */
 };
 
 static int atk_get_property(struct power_supply *supply,
@@ -94,7 +96,7 @@ static int atk_raw_event(struct hid_device *hid, struct hid_report *report,
 		return 0;
 
 	spin_lock_irqsave(&atk->lock, flags);
-	if (atk->pending && atk_valid_reply(data, size, atk->pending)) {
+	if (atk->pending && atk_valid_reply(data, size, atk->pending, atk->transport)) {
 		memcpy(atk->reply, data + 6, sizeof(atk->reply));
 		atk->pending = 0;
 		complete(&atk->done);
@@ -191,7 +193,7 @@ static unsigned long atk_poll_mouse(struct atk_device *atk)
 	/* Recheck identity in case the receiver was paired to another mouse. */
 	if (!atk_query(atk, ATK_IDENTITY, payload))
 		goto missed;
-	model = atk_find_model(atk->hid->product, payload[0], payload[1]);
+	model = atk_find_model(atk->transport, payload[0], payload[1]);
 	if (bat->model != model)
 		atk_forget(bat);
 	if (!model)
@@ -200,11 +202,9 @@ static unsigned long atk_poll_mouse(struct atk_device *atk)
 		goto missed;
 
 	bat->misses = 0;
-	if (!bat->supply)
-		bat->model = model;
 	percent = payload[0];
 	charging = payload[1];
-	voltage_uv = atk_voltage_uv(payload);
+	voltage_uv = model->has_voltage ? atk_voltage_uv(payload) : 0;
 	status = charging ? POWER_SUPPLY_STATUS_CHARGING :
 			    POWER_SUPPLY_STATUS_DISCHARGING;
 	if (percent == 100 && charging)
@@ -217,6 +217,10 @@ static unsigned long atk_poll_mouse(struct atk_device *atk)
 	WRITE_ONCE(bat->percent, percent);
 	WRITE_ONCE(bat->status, status);
 	if (!bat->supply) {
+		bat->model = model;
+		bat->desc.properties = &atk_props[!atk->receiver];
+		bat->desc.num_properties = ARRAY_SIZE(atk_props) - !atk->receiver -
+					   !model->has_voltage;
 		bat->supply = power_supply_register(&atk->hid->dev, &bat->desc, &cfg);
 		if (IS_ERR(bat->supply)) {
 			dev_warn_ratelimited(&atk->hid->dev,
@@ -271,7 +275,7 @@ static int atk_probe(struct hid_device *hid, const struct hid_device_id *id)
 	if (ret)
 		return ret;
 
-	/* The HID ID matches all three interfaces. Keep generic input on each. */
+	/* The HID ID matches all interfaces. Keep generic input on each. */
 	ret = hid_hw_start(hid, HID_CONNECT_DEFAULT);
 	if (ret || !hid_is_usb(hid))
 		return ret;
@@ -293,10 +297,9 @@ static int atk_probe(struct hid_device *hid, const struct hid_device_id *id)
 	if (!bat->desc.name)
 		return 0;
 	bat->desc.type = POWER_SUPPLY_TYPE_BATTERY;
-	bat->desc.properties = atk_props;
-	if (id->product == ATK_RECEIVER_PID)
+	atk->transport = id->driver_data;
+	if (atk->transport & ATK_RECEIVERS)
 		atk->receiver = intf;
-	bat->desc.num_properties = ARRAY_SIZE(atk_props) - !atk->receiver;
 	bat->desc.get_property = atk_get_property;
 	atk->hid = hid;
 	spin_lock_init(&atk->lock);
@@ -337,9 +340,13 @@ static int atk_reset_resume(struct hid_device *hid)
 #endif
 
 static const struct hid_device_id atk_devices[] = {
-	{ HID_USB_DEVICE(0x373b, ATK_A9_PID) },
-	{ HID_USB_DEVICE(0x373b, ATK_F1_V2_PID) }, /* F1 hardware unverified */
-	{ HID_USB_DEVICE(0x373b, ATK_RECEIVER_PID) },
+	{ HID_USB_DEVICE(0x373b, 0x11b6), .driver_data = ATK_A9_USB },
+	{ HID_USB_DEVICE(0x373b, 0x11d9), .driver_data = ATK_DONGLE_8K },
+	/* F1 Ultimate 2.0 and VXE R1 SE+ hardware unverified locally. */
+	{ HID_USB_DEVICE(0x373b, 0x11e4), .driver_data = ATK_F1_V2_USB },
+	{ HID_USB_DEVICE(0x3554, 0xf58f), .driver_data = VXE_R1_USB },
+	{ HID_USB_DEVICE(0x373b, 0x1085), .driver_data = VXE_R1_BEKEN },
+	{ HID_USB_DEVICE(0x3554, 0xf58e), .driver_data = VXE_R1_NORDIC },
 	{ }
 };
 MODULE_DEVICE_TABLE(hid, atk_devices);
@@ -357,4 +364,4 @@ static struct hid_driver atk_driver = {
 module_hid_driver(atk_driver);
 
 MODULE_LICENSE("GPL");
-MODULE_DESCRIPTION("Receiver link and battery reporting for ATK mice");
+MODULE_DESCRIPTION("Receiver link and battery reporting for ATK and VXE mice");

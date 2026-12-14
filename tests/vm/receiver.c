@@ -15,6 +15,7 @@
 
 static int fd;
 static int wireless;
+static int beken;
 static const char link_path[] = "/sys/bus/usb/devices/*:1.1/wireless_status";
 
 static void request(uint8_t cmd)
@@ -44,7 +45,7 @@ static void reply_frame(uint8_t cmd, uint8_t len, uint8_t a, uint8_t b, int corr
 
 static void reply(uint8_t cmd, uint8_t a, uint8_t b, int corrupt)
 {
-	reply_frame(cmd, cmd == 3 ? 1 : 2, a, b, corrupt);
+	reply_frame(cmd, cmd == 3 ? (beken ? 4 : 1) : 2, a, b, corrupt);
 }
 
 static void identity_request(void)
@@ -158,6 +159,44 @@ static void check_f1(void)
 	check_pointer();
 }
 
+static void check_r1(void)
+{
+	puts("ATK: VXE R1 SE+ (synthetic, hardware unverified)");
+	identity_request();
+	reply(0x10, 1, 3, 0); /* No A9 battery on a VXE transport. */
+	identity_request();
+	expect("capacity", NULL);
+	reply(0x10, 2, 32, 0);
+	request(4);
+	/* Deliberately send plausible millivolts after the two known bytes. */
+	reply(4, 95, !wireless, 0);
+	expect("model_name", "VXE R1 SE+");
+	expect("capacity", "95");
+	expect("status", wireless ? "Discharging" : "Charging");
+	expect("online", wireless ? "1" : NULL);
+	expect(link_path, wireless ? "connected" : NULL);
+	expect("voltage_now", NULL);
+	expect("/sys/class/power_supply/atk-*-battery/hwmon*/in0_input", NULL);
+	check_pointer();
+	if (wireless) {
+		request(3);
+		reply(3, 0, 0, 0);
+		request(3);
+		reply(3, 0, 0, 0);
+		expect("online", "0");
+		expect(link_path, "disconnected");
+		identity_request();
+		reply(0x10, 2, 29, 0); /* R1 SE, without the plus. */
+		expect(link_path, "connected");
+		expect("capacity", NULL);
+		request(3); /* No battery query for the unknown pairing. */
+		reply(3, 0, 0, 0);
+		request(3);
+		reply(3, 0, 0, 0);
+		expect(link_path, "disconnected");
+	}
+}
+
 /* A virtual mouse can report BUS_USB without a USB interface as its parent. */
 static void check_uhid(void)
 {
@@ -191,7 +230,8 @@ int main(int argc, char **argv)
 		return 0;
 	}
 	assert(argc == 3);
-	wireless = !strcmp(argv[1], "0x11d9");
+	beken = !strcmp(argv[1], "0x1085");
+	wireless = !strcmp(argv[1], "0x11d9") || beken || !strcmp(argv[1], "0xf58e");
 	setbuf(stdout, NULL);
 	fd = open("/dev/hidg1", O_RDWR);
 	assert(fd >= 0);
@@ -213,6 +253,11 @@ int main(int argc, char **argv)
 			expect("status", "Charging");
 		}
 		check_pointer();
+		close(fd);
+		return 0;
+	}
+	if (beken || !strcmp(argv[1], "0xf58e") || !strcmp(argv[1], "0xf58f")) {
+		check_r1();
 		close(fd);
 		return 0;
 	}

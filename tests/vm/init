@@ -14,7 +14,6 @@ insmod /hid-atk.ko
 # dummy_hcd connects these gadget interfaces to the guest's USB host.
 mkdir /sys/kernel/config/usb_gadget/atk
 cd /sys/kernel/config/usb_gadget/atk
-echo 0x373b > idVendor
 mkdir configs/c.1 functions/hid.mouse functions/hid.vendor
 echo 3 > functions/hid.mouse/report_length
 # Mouse, three buttons and relative X/Y.
@@ -26,33 +25,36 @@ printf '\006\002\377\011\002\241\001\205\010\025\000\046\377\000\165\010\225\020
 ln -s functions/hid.mouse configs/c.1/
 ln -s functions/hid.vendor configs/c.1/
 exercise() {
-    product=$1
-    echo "ATK: testing $product ($2)"
-    echo "$product" > idProduct
+    echo "ATK: testing $1:$2 ($3)"
+    echo "$1" > idVendor
+    echo "$2" > idProduct
     ls /sys/class/udc > UDC
     # Allow the host to configure the endpoints after reconnecting.
     sleep 1
-    if [ "$2" = normal ] && [ -f /resume.ko ]; then
+    if [ "$3" = normal ] && [ -f /resume.ko ]; then
         echo "ATK: reset-resume callbacks"
         insmod /resume.ko
         rmmod resume
     fi
-    /receiver "$product" "$2"
+    /receiver "$2" "$3"
     echo '' > UDC
     sleep 1
     for path in /sys/class/power_supply/atk-*-battery; do
         if [ -e "$path" ]; then echo 'Battery survived disconnect'; exit 1; fi
     done
 }
-exercise 0x11d9 normal
-exercise 0x11b6 normal
-exercise 0x11e4 normal
+exercise 0x373b 0x11d9 normal
+exercise 0x373b 0x11b6 normal
+exercise 0x373b 0x11e4 normal
+exercise 0x3554 0xf58f normal
+exercise 0x373b 0x1085 normal
+exercise 0x3554 0xf58e normal
 /receiver uhid
 rmmod hid_atk
 insmod /faults.ko
-exercise 0x11d9 faults
+exercise 0x373b 0x11d9 faults
 dmesg | grep -F 'battery interface open failed: -5'
-exercise 0x11b6 faults
+exercise 0x373b 0x11b6 faults
 dmesg | grep -F 'battery registration failed: -12'
 rmmod hid_atk
 data=$(find /sys/kernel/debug/gcov -name hid-atk.gcda)
