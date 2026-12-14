@@ -29,13 +29,49 @@ jobs:
       - name: Protocol tests with ASan and UBSan
         run: make sanitize CC=${{ matrix.compiler }}
 
+  compatibility:
+    name: Build Linux ${{ matrix.series }} (${{ matrix.arch }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - series: '6.6'
+            arch: x86_64
+          - series: '6.12'
+            arch: x86_64
+          - series: mainline
+            arch: x86_64
+          - series: stable
+            arch: arm64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          tools=(bc bison flex libelf-dev libssl-dev sparse)
+          if [[ ${{ matrix.arch }} == arm64 ]]; then tools+=(clang lld llvm); fi
+          sudo apt-get install -y --no-install-recommends "${tools[@]}"
+      - name: Build module (includes Sparse for Linux 6.6)
+        env:
+          KERNEL_DIR: ${{ runner.temp }}/linux
+          BUILD_ONLY: '1'
+          ARCH: ${{ matrix.arch }}
+          SPARSE: ${{ matrix.series == '6.6' && '1' || '0' }}
+        run: |
+          if [[ $ARCH == arm64 ]]; then export LLVM=1; fi
+          tests/vm/build-kernel.sh ${{ matrix.series }}
+
   kernel:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
-        series: [stable, longterm]
+        series: [stable, longterm, sanitized]
     outputs:
       stable: ${{ steps.export.outputs.stable }}
       longterm: ${{ steps.export.outputs.longterm }}
@@ -47,20 +83,22 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends bc bison flex libelf-dev libssl-dev busybox-static cpio qemu-system-x86
-      - name: Build the latest ${{ matrix.series }} kernel from kernel.org
+      - name: Build test kernel from kernel.org
         env:
           KERNEL_DIR: ${{ runner.temp }}/linux
-        run: tests/vm/build-kernel.sh ${{ matrix.series }}
+          SANITIZE_KERNEL: ${{ matrix.series == 'sanitized' && '1' || '0' }}
+        run: tests/vm/build-kernel.sh ${{ matrix.series == 'sanitized' && 'stable' || matrix.series }}
       - name: Test wired and wireless HID devices in QEMU
         id: vm
         env:
           KERNEL_DIR: ${{ runner.temp }}/linux
         run: tests/vm/run.sh
       - id: export
+        if: matrix.series != 'sanitized'
         run: echo "${{ matrix.series }}=${{ steps.vm.outputs.coverage }}" >> "$GITHUB_OUTPUT"
 
   badge:
-    needs: [protocol, kernel]
+    needs: [protocol, compatibility, kernel]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 5

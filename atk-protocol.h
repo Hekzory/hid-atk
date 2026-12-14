@@ -112,4 +112,14 @@ static inline int atk_voltage_uv(const u8 *payload)
 	return mv >= 2000 && mv <= 5000 ? mv * 1000 : 0;
 }
 
+/* Zero denotes an unavailable sample. Compare against the last notification
+ * so small changes accumulate without losing precision on direct reads.
+ */
+static inline bool atk_voltage_changed(int notified_uv, int sample_uv)
+{
+	int delta = sample_uv - notified_uv;
+
+	return !notified_uv != !sample_uv || delta >= 25000 || delta <= -25000;
+}
+
 #endif

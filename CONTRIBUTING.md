@@ -16,7 +16,7 @@ For example, `POWER_SUPPLY_PROP_CAPACITY` feeds UPower and the Plasma battery pa
 
 Open a GitHub issue with the model printed on the mouse, the connection mode, `uname -r`, the relevant line from `lsusb`, and the battery reading from the manufacturer's utility if available. Include the mouse and receiver firmware versions if known. Treat wired USB, wireless receivers and Bluetooth as separate transports.
 
-Remove serial numbers, hostnames and account details from logs. A short excerpt from `journalctl -k -b --no-pager -n 100` is enough. Avoid full input traces, which can contain keystrokes.
+Include the loaded version from `/sys/module/hid_atk/version` if available. See [Troubleshooting](README.md#troubleshooting) for optional dynamic debug logging. Remove serial numbers, hostnames and account details from logs. A short excerpt from `journalctl -k -b --no-pager -n 100` is enough. Avoid full input traces, which can contain keystrokes.
 
 ## Confirm the protocol
 
@@ -58,10 +58,21 @@ tests/vm/build-kernel.sh stable   # repeat with longterm in a fresh directory
 tests/vm/run.sh
 ```
 
-QEMU boots a minimal kernel with dummy_hcd and USB HID gadgets for all supported receivers and wired USB IDs. The test loads the real module inside the guest, checks pointer events, battery properties, hwmon voltage and link transitions, simulates bad replies and timeouts, then disconnects the device and unloads the driver. On kernels that provide `hidinput_reset_resume`, a guest helper invokes the driver's reset-resume callbacks before the pointer and battery checks. This tests callback handling without suspending the VM.
+To repeat the stable run with KASAN and lockdep, use `SANITIZE_KERNEL=1 tests/vm/build-kernel.sh stable` in a fresh kernel directory, then run `tests/vm/run.sh` as above.
 
-The guest replays [the A9 event](tests/power-event.h) and synthetic combined flags. It tests bursts, malformed reports, events during an outstanding query, the fallback interval, offline confirmation and unplugging with a refresh queued.
+CI also builds the module on two older LTS branches, the current mainline tag and stable ARM64. These checks stop after compilation and linking. Use a separate directory for each command. The first check requires Sparse and the ARM64 build uses Clang, LLD and LLVM tools.
 
-A second pass relinks the same instrumented driver object with test-only wrappers for `hid_hw_open` and `power_supply_register`. It verifies that input survives an unavailable vendor interface and battery registration recovers after an allocation failure. The wrappers and helper stay in the VM test build.
+```sh
+KERNEL_DIR="$(mktemp -d)/linux" BUILD_ONLY=1 SPARSE=1 tests/vm/build-kernel.sh 6.6
+KERNEL_DIR="$(mktemp -d)/linux" BUILD_ONLY=1 tests/vm/build-kernel.sh 6.12
+KERNEL_DIR="$(mktemp -d)/linux" BUILD_ONLY=1 tests/vm/build-kernel.sh mainline
+KERNEL_DIR="$(mktemp -d)/linux" BUILD_ONLY=1 ARCH=arm64 LLVM=1 tests/vm/build-kernel.sh stable
+```
+
+QEMU boots a minimal kernel with dummy_hcd and USB HID gadgets for all supported receivers and wired USB IDs. The test loads the real module inside the guest, checks pointer events, battery properties, hwmon voltage and link transitions, simulates bad replies and timeouts, then disconnects the device and unloads the driver. A guest helper invokes the driver's reset-resume callbacks and verifies that the next wired check requests a fresh identity. This tests callback handling without suspending the VM.
+
+The guest replays [the A9 event](tests/power-event.h) and synthetic combined flags. It tests bursts, malformed reports, events during an outstanding query, the fallback interval, offline confirmation and unplugging with a refresh queued. It also verifies the loaded module version and checks the dynamic debug log for cancellation when unplugged during a query.
+
+A second pass relinks the same instrumented driver object with test-only wrappers for `hid_hw_open`, `power_supply_register` and `power_supply_changed`. It verifies that input survives an unavailable vendor interface and battery registration recovers after an allocation failure. It counts change notifications across the 25 mV threshold and checks exact readings in sysfs and hwmon. The wrappers and helper stay in the VM test build.
 
 The badge reports executable lines in the module and its protocol header measured by kernel gcov on each kernel. The badge updates only after successful runs on main.

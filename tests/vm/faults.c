@@ -1,11 +1,23 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Only linked into the fault-injection copy in the guest initramfs. */
 #include <linux/hid.h>
+#include <linux/moduleparam.h>
 #include <linux/power_supply.h>
 
 /* Keep the linker wrappers type-checked against the kernel being tested. */
 typeof(hid_hw_open) __real_hid_hw_open, __wrap_hid_hw_open;
 typeof(power_supply_register) __real_power_supply_register, __wrap_power_supply_register;
+typeof(power_supply_changed) __real_power_supply_changed, __wrap_power_supply_changed;
+
+/* Count only notifications sent by the driver in this single-device guest. */
+static unsigned int notifications;
+module_param(notifications, uint, 0444);
+
+void __wrap_power_supply_changed(struct power_supply *supply)
+{
+	WRITE_ONCE(notifications, notifications + 1);
+	__real_power_supply_changed(supply);
+}
 
 int __wrap_hid_hw_open(struct hid_device *hid)
 {

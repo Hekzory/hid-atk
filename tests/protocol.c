@@ -125,6 +125,13 @@ int main(void)
 	assert(atk_voltage_uv(power + 6) == 4017000);
 	assert(!atk_voltage_uv((u8[]){ 0, 0, 0, 0 }));
 	assert(!atk_voltage_uv((u8[]){ 0, 0, 0xff, 0xff }));
+	assert(!atk_voltage_changed(0, 0));
+	assert(atk_voltage_changed(0, 4017000));
+	assert(atk_voltage_changed(4017000, 0));
+	assert(!atk_voltage_changed(4017000, 4041999));
+	assert(!atk_voltage_changed(4017000, 3992001));
+	assert(atk_voltage_changed(4017000, 4042000));
+	assert(atk_voltage_changed(4017000, 3992000));
 	assert(atk_valid_reply(id, sizeof(id), ATK_IDENTITY, ATK_DONGLE_8K));
 	assert(!strcmp(atk_find_model(ATK_DONGLE_8K, id[6], id[7])->name, "ATK A9 Ultimate"));
 	assert(!atk_find_model(ATK_DONGLE_8K, 0xff, 0xff));

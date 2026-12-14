@@ -9,7 +9,8 @@ mount -t proc proc /proc
 mount -t sysfs sysfs /sys
 mount -t configfs configfs /sys/kernel/config
 mount -t debugfs debugfs /sys/kernel/debug
-insmod /hid-atk.ko
+insmod /hid-atk.ko dyndbg=+p
+test "$(cat /sys/module/hid_atk/version)" = "$(cat /version)"
 
 # dummy_hcd connects these gadget interfaces to the guest's USB host.
 mkdir /sys/kernel/config/usb_gadget/atk
@@ -31,12 +32,17 @@ exercise() {
     ls /sys/class/udc > UDC
     # Allow the host to configure the endpoints after reconnecting.
     sleep 1
-    if [ "$3" = normal ] && [ -f /resume.ko ]; then
+    if [ "$3" = normal ]; then
         echo "ATK: reset-resume callbacks"
         insmod /resume.ko
         rmmod resume
     fi
     /receiver "$2" "$3"
+    if [ "$3" = normal ] && [ "$2" = 0x11b6 ]; then
+        insmod /resume.ko
+        rmmod resume
+        /receiver "$2" reset
+    fi
     echo '' > UDC
     sleep 1
     for path in /sys/class/power_supply/atk-*-battery; do
@@ -49,6 +55,8 @@ exercise 0x373b 0x11e4 normal
 exercise 0x3554 0xf58f normal
 exercise 0x373b 0x1085 normal
 exercise 0x3554 0xf58e normal
+exercise 0x373b 0x11d9 cancel
+dmesg | grep -F 'cancelling query 0x03'
 /receiver uhid
 rmmod hid_atk
 insmod /faults.ko
@@ -57,6 +65,9 @@ dmesg | grep -F 'battery interface open failed: -5'
 exercise 0x373b 0x11b6 faults
 dmesg | grep -F 'battery registration failed: -12'
 rmmod hid_atk
+if dmesg | grep -E 'BUG:|WARNING:|possible circular locking dependency|turning off the locking correctness validator'; then
+    exit 1
+fi
 data=$(find /sys/kernel/debug/gcov -name hid-atk.gcda)
 test -f "$data"
 echo GCOV-BEGIN

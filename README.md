@@ -57,6 +57,15 @@ The driver loads automatically on connection or reboot. After a first installati
 
 ## Verify
 
+Starting with v0.3.1, you can compare the module installed for the running kernel with the one currently loaded.
+
+```sh
+modinfo -F version hid-atk       # installed on disk
+cat /sys/module/hid_atk/version  # loaded in memory
+```
+
+Older releases omit the version field. If the installed version is newer, reboot after a successful DKMS build. Running `modprobe` again leaves an already loaded module in place.
+
 For receiver link status, read the USB interface on the receiver. The file appears after the first connected reply or two consecutive offline replies.
 
 ```sh
@@ -80,19 +89,34 @@ The battery should have `SCOPE=Device` and a capacity from 0 to 100. UPower and 
 
 ## How it works
 
-The module binds to the device's HID interfaces and keeps standard HID input and hidraw access. Only USB interface 1 receives queries. The driver checks for the Compx application (usage page `0xff02`, usage `0x02`) and 16-byte input and output payloads on report `0x08`. While connected, it checks the paired model and reads the battery roughly once per minute. The receiver also reports the radio link state. It never changes profiles, pairing or firmware. No additional daemon or hidraw permission rule is needed.
+The module binds to the device's HID interfaces and keeps standard HID input and hidraw access. Only USB interface 1 receives queries. The driver checks for the Compx application (usage page `0xff02`, usage `0x02`) and 16-byte input and output payloads on report `0x08`. It never changes profiles, pairing or firmware. No additional daemon or hidraw permission rule is needed.
+
+On a cable, the driver remembers the model after the first successful battery read. It checks again after a missed or invalid reply, a USB reset-resume or a new connection. Receivers can change pairings, so the driver checks the model before every wireless battery read. Unplugging either device wakes any worker waiting for a reply, avoiding the rest of the 500 ms reply timeout.
 
 ### Battery notifications
 
-A valid `0x0A` status report with bit `0x40` set requests an early check. The driver verifies the mouse identity and reads the battery before publishing any change. This works across all supported transports. We observed the notification on the A9 Ultimate over USB and through the 8K receiver. Delivery on other models and on every charge change remains unverified. A 60-second poll covers silent devices and missed events.
+A valid `0x0A` status report with bit `0x40` set requests an early check. The driver reads the battery of a recognized mouse before publishing any change. This works across all supported transports. We observed the notification on the A9 Ultimate over USB and through the 8K receiver. Delivery on other models and on every charge change remains unverified. A 60-second poll covers silent devices and missed events.
 
 The driver groups bursts over 200 ms, waits at least one second after a normal check and spaces repeated event-driven checks at least five seconds apart. A notification during a query can schedule one follow-up. These limits also apply when firmware reports a change just after a battery read.
+
+Starting with v0.3.1, voltage alone triggers a `power_supply` change notification once it differs by at least 25 mV from the last published value. Direct reads of `voltage_now` and hwmon still return the latest sample. Changes to capacity, charging state, connectivity or voltage availability bypass this threshold.
 
 ### Receiver sleep and reconnect
 
 After two explicit offline replies 10 seconds apart, the receiver reports `disconnected`. An existing battery keeps its last percentage in sysfs with `online=0` and stops reporting live voltage. It checks for reconnection every 10 seconds or sooner on a power notification. An unanswered battery or identity request triggers a retry. Three consecutive misses remove the battery until a valid sample arrives. A timeout alone never sets `online=0`.
 
 On reconnect, the driver discards the offline battery and checks the new identity before publishing a fresh sample. The CID/MID must match a known model for that exact USB vendor and product, on both cable and receiver. Only recognized models receive battery requests.
+
+## Troubleshooting
+
+On a kernel with dynamic debug enabled and debugfs mounted, you can temporarily log query results, model detection, power events and cancellations. The driver omits raw reports. Enable tracing, reproduce the problem, then turn tracing off and inspect recent messages.
+
+```sh
+echo 'module hid_atk +p' | sudo tee /sys/kernel/debug/dynamic_debug/control
+# Reproduce the issue here.
+echo 'module hid_atk -p' | sudo tee /sys/kernel/debug/dynamic_debug/control
+journalctl -k -b --no-pager -n 100 | grep 'hid-atk'
+```
 
 ## Build and test locally
 

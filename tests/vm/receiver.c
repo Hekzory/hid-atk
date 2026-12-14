@@ -18,6 +18,7 @@
 static int fd;
 static int wireless;
 static int beken;
+static unsigned int voltage_mv = 4017;
 static const char link_path[] = "/sys/bus/usb/devices/*:1.1/wireless_status";
 
 static void expect_request(int timeout_ms, int ready)
@@ -42,8 +43,8 @@ static void reply_frame(uint8_t cmd, uint8_t len, uint8_t a, uint8_t b, int corr
 	uint8_t data[17] = { 8, cmd, 0, 0, 0, len, a, b };
 
 	if (cmd == 4) {
-		data[8] = 0x0f;
-		data[9] = 0xb1;
+		data[8] = voltage_mv >> 8;
+		data[9] = voltage_mv & 0xff;
 	}
 	data[16] = 0x55 + corrupt;
 	for (int i = 0; i < 16; i++)
@@ -75,6 +76,15 @@ static void identify(void)
 	identity_request();
 	reply(0x10, 1, 3, 0);
 	request(4);
+}
+
+/* A known wired mouse must skip identity even on event-driven reads. */
+static void next_a9_sample(void)
+{
+	if (wireless)
+		identify();
+	else
+		request(4);
 }
 
 static void expect(const char *property, const char *value)
@@ -167,7 +177,7 @@ static void check_events(void)
 	for (int i = 0; i < 16; ++i)
 		power_event();
 	expect_request(2000, 1);
-	identify();
+	next_a9_sample();
 	reply_frame(0x0a, 10, 0x41, 0, 0);
 	reply(4, 66, 1, 0);
 	expect("capacity", "66");
@@ -176,14 +186,14 @@ static void check_events(void)
 	/* A hint during the query schedules one rate-limited follow-up. */
 	expect_request(3500, 0);
 	expect_request(3500, 1);
-	identify();
+	next_a9_sample();
 	reply(4, 67, 1, 0);
 	expect("capacity", "67");
 
 	puts("ATK: missing events fall back to the normal minute poll");
 	expect_request(55000, 0);
 	expect_request(15000, 1);
-	identify();
+	next_a9_sample();
 	reply(4, 65, 0, 0);
 	expect("capacity", "65");
 }
@@ -204,8 +214,10 @@ static void check_f1(void)
 	expect(link_path, wireless ? "connected" : NULL);
 	power_event();
 	expect_request(2500, 1);
-	identity_request();
-	reply(0x10, 1, 8, 0);
+	if (wireless) {
+		identity_request();
+		reply(0x10, 1, 8, 0);
+	}
 	request(4);
 	reply(4, 94, !wireless, 0);
 	expect("capacity", "94");
@@ -235,8 +247,10 @@ static void check_r1(void)
 	expect("/sys/class/power_supply/atk-*-battery/hwmon*/in0_input", NULL);
 	reply_frame(0x0a, 10, 0x42, 0, 0);
 	expect_request(7000, 1);
-	identity_request();
-	reply(0x10, 2, 32, 0);
+	if (wireless) {
+		identity_request();
+		reply(0x10, 2, 32, 0);
+	}
 	request(4);
 	reply(4, 96, !wireless, 0);
 	expect("capacity", "96");
@@ -286,6 +300,29 @@ static void check_uhid(void)
 	close(pfd.fd);
 }
 
+static void voltage_sample(unsigned int mv, int percent, int charging, const char *count)
+{
+	voltage_mv = mv;
+	request(4);
+	reply(4, percent, charging, 0);
+	usleep(50000);
+	expect("/sys/module/hid_atk/parameters/notifications", count);
+}
+
+static void check_voltage(void)
+{
+	puts("ATK: exact voltage reads and cumulative notification threshold");
+	voltage_sample(4022, 78, 1, "0");
+	expect("voltage_now", "4022000");
+	expect("/sys/class/power_supply/atk-*-battery/hwmon*/in0_input", "4022");
+	voltage_sample(4042, 78, 1, "1"); /* +25 mV from the initial 4017. */
+	voltage_sample(4047, 78, 0, "2"); /* Status updates the reference. */
+	voltage_sample(4022, 78, 0, "3");
+	voltage_sample(0, 78, 0, "4");
+	voltage_sample(4022, 78, 0, "5");
+	voltage_sample(4022, 77, 0, "6");
+}
+
 int main(int argc, char **argv)
 {
 	if (argc == 2 && !strcmp(argv[1], "uhid")) {
@@ -298,6 +335,20 @@ int main(int argc, char **argv)
 	setbuf(stdout, NULL);
 	fd = open("/dev/hidg1", O_RDWR);
 	assert(fd >= 0);
+	if (!strcmp(argv[2], "cancel")) {
+		puts("ATK: unplug during a pending link query");
+		request(3);
+		close(fd);
+		return 0;
+	}
+	if (!strcmp(argv[2], "reset")) {
+		puts("ATK: reset invalidates the cached cable identity");
+		identify();
+		reply(4, 16, 0, 0);
+		expect("capacity", "16");
+		close(fd);
+		return 0;
+	}
 	if (!strcmp(argv[2], "faults")) {
 		if (wireless) {
 			struct pollfd pfd = { .fd = fd, .events = POLLIN };
@@ -309,11 +360,12 @@ int main(int argc, char **argv)
 			puts("ATK: registration fails once, next poll recovers");
 			identify();
 			reply(4, 77, 1, 0);
-			identify();
+			request(4);
 			expect("capacity", NULL);
 			reply(4, 78, 1, 0);
 			expect("capacity", "78");
 			expect("status", "Charging");
+			check_voltage();
 		}
 		check_pointer();
 		close(fd);
@@ -352,10 +404,13 @@ int main(int argc, char **argv)
 	expect("/sys/class/power_supply/atk-*-battery/hwmon*/in0_input", "4017");
 	expect("online", wireless ? "1" : NULL);
 	check_events();
-	puts("ATK: ignore truncated identity and invalid charge with valid checksums");
-	identity_request();
-	reply_frame(0x10, 1, 1, 0xff, 0);
-	identify();
+	if (wireless) {
+		puts("ATK: ignore truncated identity with valid checksum");
+		identity_request();
+		reply_frame(0x10, 1, 1, 0xff, 0);
+	}
+	puts("ATK: recheck identity after invalid charge");
+	next_a9_sample();
 	expect("capacity", "65");
 	reply(4, 101, 1, 0);
 	identify();
@@ -385,16 +440,16 @@ int main(int argc, char **argv)
 	}
 
 	puts("ATK: charging and full");
-	identify();
+	next_a9_sample();
 	reply(4, 81, 1, 0);
 	expect("capacity", "81");
 	expect("status", "Charging");
-	identify();
+	next_a9_sample();
 	reply(4, 100, 1, 0);
 	expect("status", "Full");
 
 	puts("ATK: corrupt response and two timeouts");
-	identify();
+	next_a9_sample();
 	reply(4, 0, 0, 1);
 	identity_request();
 	expect("capacity", "100");
@@ -406,12 +461,13 @@ int main(int argc, char **argv)
 	identify();
 	reply(4, 21, 0, 0);
 	expect("capacity", "21");
-	if (wireless)
+	if (wireless) {
 		check_f1(); /* Switch directly from A9 to F1. */
-	identity_request();
-	reply(0x10, 1, 0xff, 0);
-	expect("capacity", NULL);
-	identify();
+		identity_request();
+		reply(0x10, 1, 0xff, 0);
+		expect("capacity", NULL);
+	}
+	next_a9_sample();
 	reply(4, 15, 0, 0);
 	expect("capacity", "15");
 	expect("model_name", "ATK A9 Ultimate");

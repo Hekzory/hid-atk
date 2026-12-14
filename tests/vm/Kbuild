@@ -2,8 +2,6 @@
 # Reuse the exact gcov object from the normal build for the second VM pass.
 obj-m := hid-atk.o
 hid-atk-y := driver.o faults.o
-ldflags-y := --wrap=hid_hw_open --wrap=power_supply_register
+ldflags-y := --wrap=hid_hw_open --wrap=power_supply_register --wrap=power_supply_changed
 ccflags-y := -Werror
-ifneq ($(shell grep -w hidinput_reset_resume $(objtree)/Module.symvers 2>/dev/null),)
 obj-m += resume.o
-endif

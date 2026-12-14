@@ -2,6 +2,7 @@
 ifneq ($(KERNELRELEASE),)
 obj-m := hid-atk.o
 ccflags-y += -Werror
+ccflags-y += -DATK_VERSION=$(shell sed -n 's/^PACKAGE_VERSION="\([^"]*\)"/\1/p' $(src)/dkms.conf)
 # Match hid-generic on kernels that export the reset helper, including backports.
 ifneq ($(shell grep -w hidinput_reset_resume $(objtree)/Module.symvers 2>/dev/null),)
 ccflags-y += -DATK_HAVE_HIDINPUT_RESET_RESUME
