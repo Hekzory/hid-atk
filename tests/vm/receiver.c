@@ -5,6 +5,7 @@
 #include <fcntl.h>
 #include <glob.h>
 #include <linux/input.h>
+#include <linux/uhid.h>
 #include <poll.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -117,8 +118,38 @@ static void check_pointer(void)
 	close(mouse);
 }
 
+/* A virtual mouse can report BUS_USB without a USB interface as its parent. */
+static void check_uhid(void)
+{
+	struct uhid_event ev = { .type = UHID_CREATE2 };
+	struct pollfd pfd = { .fd = open("/dev/uhid", O_RDWR), .events = POLLIN };
+	int desc = open("functions/hid.vendor/report_desc", O_RDONLY);
+	ssize_t len;
+
+	puts("ATK: virtual HID with USB IDs must not start USB polling");
+	assert(pfd.fd >= 0 && desc >= 0);
+	len = read(desc, ev.u.create2.rd_data, sizeof(ev.u.create2.rd_data));
+	assert(len > 0);
+	close(desc);
+	ev.u.create2.rd_size = len;
+	ev.u.create2.bus = BUS_USB;
+	ev.u.create2.vendor = 0x373b;
+	ev.u.create2.product = 0x11b6;
+	assert(write(pfd.fd, &ev, sizeof(ev)) == sizeof(ev));
+	assert(poll(&pfd, 1, 3000) == 1);
+	assert(read(pfd.fd, &ev, sizeof(ev)) > 0 && ev.type == UHID_START);
+	expect("/sys/bus/hid/devices/0003:373B:11B6.*/uevent", "DRIVER=hid-atk");
+	assert(poll(&pfd, 1, 3000) == 0);
+	expect("capacity", NULL);
+	close(pfd.fd);
+}
+
 int main(int argc, char **argv)
 {
+	if (argc == 2 && !strcmp(argv[1], "uhid")) {
+		check_uhid();
+		return 0;
+	}
 	assert(argc == 3);
 	wireless = !strcmp(argv[1], "0x11d9");
 	setbuf(stdout, NULL);

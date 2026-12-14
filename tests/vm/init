@@ -46,6 +46,7 @@ exercise() {
 }
 exercise 0x11d9 normal
 exercise 0x11b6 normal
+/receiver uhid
 rmmod hid_atk
 insmod /faults.ko
 exercise 0x11d9 faults
