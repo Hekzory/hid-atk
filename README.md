@@ -17,7 +17,7 @@ For example, adding a polling-rate setting would require evidence that an existi
 | --- | --- | --- |
 | Battery percentage and charging state | `power_supply` capacity and status | UPower and KDE Plasma |
 | Cell voltage | `voltage_now` in µV, hwmon `in0_input` in mV | lm-sensors (`sensors -u`, in volts) |
-| Receiver link, independently of mouse model | USB interface `wireless_status` | [UPower](https://gitlab.freedesktop.org/upower/upower/-/blob/v1.91.5/src/linux/up-device-supply.c#L514-536) uses the link to hide disconnected devices |
+| Receiver link, independently of mouse model | USB interface `wireless_status` | UPower uses the link to hide disconnected devices |
 | Recognized wireless mouse | Battery `online` attribute | UPower restores the battery after reconnect |
 
 Voltage in hwmon requires `CONFIG_POWER_SUPPLY_HWMON`. Link state describes connectivity, not signal strength. The receiver cannot distinguish sleep from switching the mouse off.
@@ -35,7 +35,7 @@ Voltage in hwmon requires `CONFIG_POWER_SUPPLY_HWMON`. Link state describes conn
 | ATK Dragonfly A9 Ultimate | `373b:11b6` | `373b:11d9` | `1,3` | Tested on hardware in both modes |
 | ATK F1 Ultimate 2.0 | `373b:11e4` | `373b:11d9` | `1,8` | Experimental, **hardware unverified** by this project |
 
-The F1 uses the same charge, charging flag and voltage format. [OpenMouse](https://github.com/OpenMouse-Project/mouse-protocol/blob/c92c3d219ecffb06d70fefba18c704796b1fc600/src/atk/index.ts#L1055-L1062) documents its identity on this receiver, [FerrisPulse](https://github.com/Ferris-echo/FerrisPulse/blob/457be39fddfc0f5061bd52c46db587572b35e5e5/docs/HARDWARE_PROTOCOLS.md#L94-L99) describes the power frame and [Vigil Watt](https://github.com/evren-oct/vigil-watt/blob/c97adc389b60b0e945a62cddacbaaace39887723/docs/hardware/brands/atk.md#L409-L428) reports wired and wireless observations. Our F1 tests use synthetic HID devices. Reports from F1 owners are welcome, especially the USB interface, model ID and readings while charging. See [CONTRIBUTING.md](CONTRIBUTING.md).
+See [Acknowledgements](ACKNOWLEDGEMENTS.md) for the hardware reports and protocol research behind these entries. Our F1 tests use synthetic HID devices. [Reports from F1 owners](CONTRIBUTING.md#request-support) are welcome, especially the USB interface, model ID and readings while charging.
 
 ## Arch Linux and CachyOS
 

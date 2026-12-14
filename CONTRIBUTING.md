@@ -24,6 +24,7 @@ Remove serial numbers, hostnames and account details from logs. A short excerpt 
 2. Confirm the protocol from vendor documentation or a capture of your own device's battery queries. Only use commands known to be reads for that device. A shared vendor ID or product name is insufficient evidence.
 3. For the existing Compx protocol, the 17-byte frame includes the report ID. Byte 1 is the command, byte 5 the payload length and bytes 6 and 7 the first two values. All bytes sum to `0x55` modulo 256. The identity response (`0x10`) supplies CID and MID. The power response (`0x04`) supplies percent and charging flag. On the A9, bytes 8 and 9 carry big-endian millivolts despite the reported length of two. Verify these bytes against measured readings for new hardware. The receiver link reply (`0x03`) carries one byte, zero for offline and one for online. Redact RF identifiers in any unused trailing bytes.
 4. Compare readings with the device utility. Include the two sanitized replies and the test results in the pull request. Identify anything you could not test.
+5. Credit external measurements in [ACKNOWLEDGEMENTS.md](ACKNOWLEDGEMENTS.md). Name the contributor or project, link to the specific revision and describe what it establishes for each transport. Keep research-only devices out of the support table.
 
 ## Change the driver
 

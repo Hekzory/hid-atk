@@ -34,7 +34,7 @@ struct atk_model {
 /* Compx report 8 on this receiver or the matching wired product only. */
 static const struct atk_model atk_models[] = {
 	{ ATK_A9_PID, 1, 3, "ATK A9 Ultimate" },
-	/* F1 hardware unverified locally. See external captures in README. */
+	/* F1 hardware unverified locally. See ACKNOWLEDGEMENTS.md. */
 	{ ATK_F1_V2_PID, 1, 8, "ATK F1 Ultimate 2.0" },
 };
 
