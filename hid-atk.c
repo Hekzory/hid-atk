@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Receiver link and battery reporting for ATK and VXE mice. */
+/* Receiver link and battery reporting for ATK gaming mice, including VXE models. */
 #include <linux/completion.h>
 #include <linux/hid.h>
 #include <linux/module.h>
@@ -364,4 +364,4 @@ static struct hid_driver atk_driver = {
 module_hid_driver(atk_driver);
 
 MODULE_LICENSE("GPL");
-MODULE_DESCRIPTION("Receiver link and battery reporting for ATK and VXE mice");
+MODULE_DESCRIPTION("Receiver link and battery reporting for ATK gaming mice, including VXE models");

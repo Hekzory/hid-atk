@@ -3,7 +3,7 @@
 [![CI](https://github.com/Hekzory/hid-atk/actions/workflows/ci.yml/badge.svg)](https://github.com/Hekzory/hid-atk/actions/workflows/ci.yml)
 [![Kernel coverage](https://raw.githubusercontent.com/Hekzory/hid-atk/badges/coverage.svg)](https://github.com/Hekzory/hid-atk/actions/workflows/ci.yml)
 
-A Linux HID driver for ATK and VXE mice. It reports the receiver's radio link through USB and publishes a battery for recognized mice through `power_supply`. UPower and KDE Plasma can display the charge alongside other devices.
+A Linux HID driver for ATK gaming mice, including VXE models. It reports the receiver's radio link through USB and publishes a battery for recognized mice through `power_supply`. UPower and KDE Plasma can display the charge alongside other devices.
 
 ## Scope
 
@@ -37,9 +37,9 @@ The driver reports `connected` or `disconnected` independently of the paired mod
 | --- | --- | --- | --- | --- |
 | ATK Dragonfly A9 Ultimate | `373b:11b6` | `373b:11d9` | `1,3` | Tested on hardware in both modes |
 | ATK F1 Ultimate 2.0 | `373b:11e4` | `373b:11d9` | `1,8` | Experimental, **hardware unverified** by this project |
-| VXE R1 SE+ | `3554:f58f` | `373b:1085`, `3554:f58e` | `2,32` | Experimental, **hardware unverified** by this project |
+| VXE Dragonfly R1 SE+ | `3554:f58f` | `373b:1085`, `3554:f58e` | `2,32` | Experimental, **hardware unverified** by this project |
 
-The R1 SE+ reports percentage and charging state. The driver omits voltage because the extra bytes may be padding. Only the listed CID/MID is enabled. Other R1 variants can share the USB IDs. The cable and Beken receiver also match `hid-pulsar`. Only one driver can bind to a given interface at a time.
+The driver reports the model name `VXE R1 SE+` to UPower along with the battery percentage and charging state. It omits voltage because the extra bytes may be padding. Only the listed CID/MID is enabled. Other R1 variants can share the USB IDs. The cable and Beken receiver also match `hid-pulsar`. Only one driver can bind to a given interface at a time.
 
 See [Acknowledgements](ACKNOWLEDGEMENTS.md) for the hardware reports and protocol research. [Reports from F1 and R1 SE+ owners](CONTRIBUTING.md#request-support) are welcome, especially the USB interface, model ID and readings while charging.
 
