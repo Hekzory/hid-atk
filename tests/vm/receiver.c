@@ -33,8 +33,10 @@ static void request(uint8_t cmd)
 	uint8_t data[32];
 	uint8_t expected[17] = { 8, cmd, [16] = 0x55 - 8 - cmd };
 
-	expect_request(75000, 1);
+	expect_request(325000, 1);
 	assert(read(fd, data, sizeof(data)) == 17);
+	if (memcmp(data, expected, sizeof(expected)))
+		fprintf(stderr, "fd %d: expected command %02x, received %02x\n", fd, cmd, data[1]);
 	assert(!memcmp(data, expected, sizeof(expected)));
 }
 
@@ -143,6 +145,107 @@ static void check_pointer(void)
 	close(mouse);
 }
 
+static void set_usb_power(const char *value)
+{
+	glob_t paths = { 0 };
+	FILE *fp;
+
+	assert(!glob("/sys/bus/usb/devices/*-*/power/control", 0, NULL, &paths));
+	assert(paths.gl_pathc == 1);
+	fp = fopen(paths.gl_pathv[0], "w");
+	assert(fp && fprintf(fp, "%s\n", value) > 0 && !fclose(fp));
+	globfree(&paths);
+}
+
+static void check_runtime(void)
+{
+	const char *status = "/sys/bus/usb/devices/*-*/power/runtime_status";
+
+	puts("ATK: active USB transaction, runtime suspend past a poll and resume");
+	identify();
+	reply(4, 55, 1, 0);
+	expect("capacity", "55");
+	set_usb_power("auto");
+	sleep(4);
+	expect(status, "suspended");
+	/* A brief wake must preserve a fresh sample's original deadline. */
+	set_usb_power("on");
+	expect(status, "active");
+	expect_request(2000, 0);
+	set_usb_power("auto");
+	sleep(4);
+	expect(status, "suspended");
+	expect_request(68000, 0);
+	expect(status, "suspended");
+	expect("capacity", "55");
+	set_usb_power("on");
+	expect(status, "active");
+	expect_request(2000, 1);
+	request(4);
+	reply(4, 57, 1, 0);
+	expect("capacity", "57");
+}
+
+static void check_idle(void)
+{
+	puts("ATK: slow down after three minutes idle, refresh on first movement");
+	identify();
+	reply(4, 50, 0, 0);
+	expect("capacity", "50");
+	for (int i = 0; i < 3; i++) {
+		expect_request(55000, 0);
+		expect_request(15000, 1);
+		request(4);
+		reply(4, 50, 0, 0);
+	}
+	expect_request(175000, 0);
+	expect_request(20000, 1);
+	request(4);
+	reply(4, 49, 0, 0);
+	expect("capacity", "49");
+	check_pointer();
+	expect_request(2000, 1);
+	request(4);
+	reply(4, 48, 0, 0);
+	expect("capacity", "48");
+}
+
+static void check_dual(void)
+{
+	int first = fd;
+	int other = open("/dev/hidg3", O_RDWR);
+	int mouse = open("/dev/hidg0", O_WRONLY);
+	int input = open("/dev/input/event0", O_RDONLY);
+	const uint8_t motion[] = { 0, 1, 0 };
+
+	puts("ATK: pointer burst wakes only its own receiver");
+	assert(other >= 0 && mouse >= 0 && input >= 0);
+	for (int i = 0; i < 4; i++) {
+		fd = first;
+		request(3);
+		reply(3, 0, 0, 0);
+		fd = other;
+		request(3);
+		reply(3, 0, 0, 0);
+	}
+	sleep(2);
+	assert(write(mouse, motion, sizeof(motion)) == sizeof(motion));
+	fd = first;
+	expect_request(2000, 1);
+	identify();
+	reply(4, 66, 0, 0);
+	expect("capacity", "66");
+	for (int i = 0; i < 128; i++)
+		assert(write(mouse, motion, sizeof(motion)) == sizeof(motion));
+	expect_request(6500, 0);
+	fd = other;
+	expect_request(1000, 0);
+	fd = first;
+	close(other);
+	close(input);
+	close(mouse);
+}
+
 static void check_unknown_receiver(void)
 {
 	puts("ATK: receiver reports the link without a known mouse");
@@ -153,6 +256,22 @@ static void check_unknown_receiver(void)
 	reply(3, 0, 0, 0);
 	expect(link_path, "disconnected");
 	expect("capacity", NULL);
+	puts("ATK: confirmed offline backoff, activity on the pointer interface");
+	expect_request(8500, 0);
+	expect_request(4000, 1);
+	request(3);
+	reply(3, 0, 0, 0);
+	expect_request(28000, 0);
+	expect_request(5500, 1);
+	request(3);
+	reply(3, 0, 0, 0);
+	expect_request(55000, 0);
+	expect_request(12000, 1);
+	request(3);
+	reply(3, 0, 0, 0);
+	expect_request(2000, 0);
+	check_pointer();
+	expect_request(2000, 1);
 	identity_request();
 	reply(0x10, 1, 0xff, 0);
 	expect(link_path, "connected");
@@ -335,21 +454,40 @@ int main(int argc, char **argv)
 	setbuf(stdout, NULL);
 	fd = open("/dev/hidg1", O_RDWR);
 	assert(fd >= 0);
-	if (!strcmp(argv[2], "cancel")) {
+	if (!strcmp(argv[2], "runtime")) {
+		check_runtime();
+	} else if (!strcmp(argv[2], "idle")) {
+		check_idle();
+	} else if (!strcmp(argv[2], "dual")) {
+		check_dual();
+	} else if (!strcmp(argv[2], "suspend")) {
+		puts("ATK: system suspend during a battery request");
+		identify();
+		reply(4, 44, 0, 0);
+		expect("capacity", "44");
+		power_event();
+		request(4);
+	} else if (!strcmp(argv[2], "paused")) {
+		expect_request(65000, 0);
+		expect("capacity", "44");
+	} else if (!strcmp(argv[2], "burst")) {
+		puts("ATK: 8000 pointer callbacks on an active mouse cause no extra poll");
+		expect_request(6500, 0);
+		expect("capacity", "45");
+	} else if (!strcmp(argv[2], "resumed")) {
+		expect_request(2000, 1);
+		request(4);
+		reply(4, 45, 0, 0);
+		expect("capacity", "45");
+	} else if (!strcmp(argv[2], "cancel")) {
 		puts("ATK: unplug during a pending link query");
 		request(3);
-		close(fd);
-		return 0;
-	}
-	if (!strcmp(argv[2], "reset")) {
+	} else if (!strcmp(argv[2], "reset")) {
 		puts("ATK: reset invalidates the cached cable identity");
 		identify();
 		reply(4, 16, 0, 0);
 		expect("capacity", "16");
-		close(fd);
-		return 0;
-	}
-	if (!strcmp(argv[2], "faults")) {
+	} else if (!strcmp(argv[2], "faults")) {
 		if (wireless) {
 			struct pollfd pfd = { .fd = fd, .events = POLLIN };
 
@@ -357,7 +495,9 @@ int main(int argc, char **argv)
 			assert(poll(&pfd, 1, 3000) == 0);
 			expect("capacity", NULL);
 		} else {
-			puts("ATK: registration fails once, next poll recovers");
+			puts("ATK: skip inactive USB, retry, recover from failed registration");
+			expect_request(8500, 0);
+			expect_request(5000, 1);
 			identify();
 			reply(4, 77, 1, 0);
 			request(4);
@@ -368,6 +508,10 @@ int main(int argc, char **argv)
 			check_voltage();
 		}
 		check_pointer();
+	} else {
+		assert(!strcmp(argv[2], "normal"));
+	}
+	if (strcmp(argv[2], "normal")) {
 		close(fd);
 		return 0;
 	}
@@ -447,6 +591,11 @@ int main(int argc, char **argv)
 	next_a9_sample();
 	reply(4, 100, 1, 0);
 	expect("status", "Full");
+	if (!wireless) {
+		puts("ATK: full wired battery waits five minutes");
+		expect_request(295000, 0);
+		expect_request(30000, 1);
+	}
 
 	puts("ATK: corrupt response and two timeouts");
 	next_a9_sample();

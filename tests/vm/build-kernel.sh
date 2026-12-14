@@ -46,6 +46,8 @@ else
 fi
 if [[ ${SANITIZE_KERNEL:-0} = 1 ]]; then
     printf '%s\n' CONFIG_KASAN=y CONFIG_KASAN_GENERIC=y CONFIG_PROVE_LOCKING=y CONFIG_LOCKDEP=y >> "$config"
+elif [[ ${SANITIZE_KERNEL:-0} = kcsan ]]; then
+    printf '%s\n' CONFIG_KCSAN=y CONFIG_SMP=y CONFIG_ACPI=y CONFIG_PCI=y >> "$config"
 fi
 make -C "$tree" KCONFIG_ALLCONFIG="$config" allnoconfig
 if grep -Fxvf "$tree/.config" "$config"; then

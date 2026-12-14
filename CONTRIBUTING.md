@@ -58,7 +58,7 @@ tests/vm/build-kernel.sh stable   # repeat with longterm in a fresh directory
 tests/vm/run.sh
 ```
 
-To repeat the stable run with KASAN and lockdep, use `SANITIZE_KERNEL=1 tests/vm/build-kernel.sh stable` in a fresh kernel directory, then run `tests/vm/run.sh` as above.
+To repeat the stable run with KASAN and lockdep, use `SANITIZE_KERNEL=1 tests/vm/build-kernel.sh stable` in a fresh kernel directory, then run `tests/vm/run.sh` as above. Use another fresh directory with `SANITIZE_KERNEL=kcsan` for the two-CPU race detection job. The guest enables KCSAN through debugfs and verifies its status before loading the driver.
 
 CI also builds the module on two older LTS branches, the current mainline tag and stable ARM64. These checks stop after compilation and linking. Use a separate directory for each command. The first check requires Sparse and the ARM64 build uses Clang, LLD and LLVM tools.
 
@@ -73,6 +73,8 @@ QEMU boots a minimal kernel with dummy_hcd and USB HID gadgets for all supported
 
 The guest replays [the A9 event](tests/power-event.h) and synthetic combined flags. It tests bursts, malformed reports, events during an outstanding query, the fallback interval, offline confirmation and unplugging with a refresh queued. It also verifies the loaded module version and checks the dynamic debug log for cancellation when unplugged during a query.
 
-A second pass relinks the same instrumented driver object with test-only wrappers for `hid_hw_open`, `power_supply_register` and `power_supply_changed`. It verifies that input survives an unavailable vendor interface and battery registration recovers after an allocation failure. It counts change notifications across the 25 mV threshold and checks exact readings in sysfs and hwmon. The wrappers and helper stay in the VM test build.
+The runtime PM test puts a virtual USB device through short and extended autosuspends. The guest helper exercises the system suspend and resume callbacks during a pending request. The suite checks the idle and full-charge intervals, receiver backoff and isolation between two identical receivers. A synthetic burst of 8,000 pointer callbacks checks for extra polling. It does not measure real input latency.
+
+A second pass relinks the same instrumented driver object with test-only wrappers for `hid_hw_open`, `pm_runtime_get_if_active`, `power_supply_register` and `power_supply_changed`. It verifies that input survives an unavailable vendor interface, an inactive USB device skips a poll and battery registration recovers after an allocation failure. It counts change notifications across the 25 mV threshold and checks exact readings in sysfs and hwmon. The wrappers and helper stay in the VM test build.
 
 The badge reports executable lines in the module and its protocol header measured by kernel gcov on each kernel. The badge updates only after successful runs on main.

@@ -9,6 +9,12 @@ mount -t proc proc /proc
 mount -t sysfs sysfs /sys
 mount -t configfs configfs /sys/kernel/config
 mount -t debugfs debugfs /sys/kernel/debug
+if [ -f /kcsan ]; then
+    test "$(cat /sys/devices/system/cpu/online)" = 0-1
+    echo on > /sys/kernel/debug/kcsan
+    grep -Fx 'enabled: 1' /sys/kernel/debug/kcsan
+    echo "ATK: KCSAN enabled on two CPUs"
+fi
 insmod /hid-atk.ko dyndbg=+p
 test "$(cat /sys/module/hid_atk/version)" = "$(cat /version)"
 
@@ -16,6 +22,7 @@ test "$(cat /sys/module/hid_atk/version)" = "$(cat /version)"
 mkdir /sys/kernel/config/usb_gadget/atk
 cd /sys/kernel/config/usb_gadget/atk
 mkdir configs/c.1 functions/hid.mouse functions/hid.vendor
+echo 0xa0 > configs/c.1/bmAttributes
 echo 3 > functions/hid.mouse/report_length
 # Mouse, three buttons and relative X/Y.
 printf '\005\001\011\002\241\001\011\001\241\000\005\011\031\001\051\003\025\000\045\001\225\003\165\001\201\002\225\001\165\005\201\001\005\001\011\060\011\061\025\201\045\177\165\010\225\002\201\006\300\300' > functions/hid.mouse/report_desc
@@ -29,7 +36,10 @@ exercise() {
     echo "ATK: testing $1:$2 ($3)"
     echo "$1" > idVendor
     echo "$2" > idProduct
-    ls /sys/class/udc > UDC
+    echo dummy_udc.0 > UDC
+    if [ "$3" = dual ]; then
+        echo dummy_udc.1 > ../other/UDC
+    fi
     # Allow the host to configure the endpoints after reconnecting.
     sleep 1
     if [ "$3" = normal ]; then
@@ -38,6 +48,21 @@ exercise() {
         rmmod resume
     fi
     /receiver "$2" "$3"
+    if [ "$3" = dual ]; then
+        echo '' > ../other/UDC
+    fi
+    if [ "$3" = suspend ]; then
+        insmod /resume.ko action=1
+        rmmod resume
+        dmesg | grep -F 'cancelling query 0x04'
+        /receiver "$2" paused
+        insmod /resume.ko action=2
+        rmmod resume
+        /receiver "$2" resumed
+        insmod /resume.ko action=3
+        rmmod resume
+        /receiver "$2" burst
+    fi
     if [ "$3" = normal ] && [ "$2" = 0x11b6 ]; then
         insmod /resume.ko
         rmmod resume
@@ -49,6 +74,24 @@ exercise() {
         if [ -e "$path" ]; then echo 'Battery survived disconnect'; exit 1; fi
     done
 }
+mkdir ../other
+(
+    cd ../other
+    mkdir configs/c.1 functions/hid.mouse functions/hid.vendor
+    echo 0x373b > idVendor
+    echo 0x11d9 > idProduct
+    echo 3 > functions/hid.mouse/report_length
+    echo 17 > functions/hid.vendor/report_length
+    echo 1 > functions/hid.vendor/no_out_endpoint
+    for type in mouse vendor; do
+        cat "../atk/functions/hid.$type/report_desc" > "functions/hid.$type/report_desc"
+        ln -s "functions/hid.$type" configs/c.1/
+    done
+)
+exercise 0x373b 0x11b6 runtime
+exercise 0x373b 0x11b6 idle
+exercise 0x373b 0x11b6 suspend
+exercise 0x373b 0x11d9 dual
 exercise 0x373b 0x11d9 normal
 exercise 0x373b 0x11b6 normal
 exercise 0x373b 0x11e4 normal
@@ -65,6 +108,10 @@ dmesg | grep -F 'battery interface open failed: -5'
 exercise 0x373b 0x11b6 faults
 dmesg | grep -F 'battery registration failed: -12'
 rmmod hid_atk
+if [ -f /kcsan ]; then
+    grep -E '^setup_watchpoints: [1-9][0-9]*$' /sys/kernel/debug/kcsan
+    grep -Fx 'data_races: 0' /sys/kernel/debug/kcsan
+fi
 if dmesg | grep -E 'BUG:|WARNING:|possible circular locking dependency|turning off the locking correctness validator'; then
     exit 1
 fi

@@ -3,6 +3,10 @@ ifneq ($(KERNELRELEASE),)
 obj-m := hid-atk.o
 ccflags-y += -Werror
 ccflags-y += -DATK_VERSION=$(shell sed -n 's/^PACKAGE_VERSION="\([^"]*\)"/\1/p' $(src)/dkms.conf)
+# Older kernels take an extra ign_usage_count argument (also backported).
+ifneq ($(shell grep 'int pm_runtime_get_if_active.*dev,' $(srctree)/include/linux/pm_runtime.h),)
+ccflags-y += -DATK_PM_HAS_IGN_USAGE_COUNT
+endif
 # Match hid-generic on kernels that export the reset helper, including backports.
 ifneq ($(shell grep -w hidinput_reset_resume $(objtree)/Module.symvers 2>/dev/null),)
 ccflags-y += -DATK_HAVE_HIDINPUT_RESET_RESUME

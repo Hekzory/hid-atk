@@ -2,12 +2,26 @@
 /* Only linked into the fault-injection copy in the guest initramfs. */
 #include <linux/hid.h>
 #include <linux/moduleparam.h>
+#include <linux/pm_runtime.h>
 #include <linux/power_supply.h>
 
 /* Keep the linker wrappers type-checked against the kernel being tested. */
 typeof(hid_hw_open) __real_hid_hw_open, __wrap_hid_hw_open;
 typeof(power_supply_register) __real_power_supply_register, __wrap_power_supply_register;
 typeof(power_supply_changed) __real_power_supply_changed, __wrap_power_supply_changed;
+typeof(pm_runtime_get_if_active) __real_pm_runtime_get_if_active, __wrap_pm_runtime_get_if_active;
+
+/* Simulate a runtime suspend winning the race with the first scheduled poll. */
+int __wrap_pm_runtime_get_if_active(struct device *dev)
+{
+	static bool inactive = true;
+
+	if (inactive) {
+		inactive = false;
+		return 0;
+	}
+	return __real_pm_runtime_get_if_active(dev);
+}
 
 /* Count only notifications sent by the driver in this single-device guest. */
 static unsigned int notifications;

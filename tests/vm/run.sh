@@ -27,13 +27,18 @@ cp "$(command -v busybox)" "$root/bin/"
 ln -s busybox "$root/bin/sh"
 cp tests/vm/init "$root/init"
 gcc -std=c11 -static -Wall -Wextra -Wpedantic -Werror tests/vm/receiver.c -o "$root/receiver"
+cpus=1
+if grep -qx CONFIG_KCSAN=y "$kernel/.config"; then
+    cpus=2
+    touch "$root/kcsan"
+fi
 (cd "$root"; find . -print0 | cpio --null -o -H newc --quiet) > "$tmp/initrd"
 
 # Advance the guest clock during idle periods without changing driver timers.
-timeout 600 qemu-system-x86_64 -nodefaults -display none -serial stdio \
-    -no-reboot -m 768M -accel tcg -cpu max -icount shift=3,sleep=off \
+timeout 900 qemu-system-x86_64 -nodefaults -display none -serial stdio \
+    -no-reboot -m 768M -accel tcg -cpu max -smp "$cpus" -icount shift=3,sleep=off \
     -kernel "$kernel/arch/x86/boot/bzImage" -initrd "$tmp/initrd" \
-    -append 'console=ttyS0 panic=1 oops=panic panic_on_warn=1 kasan.fault=panic quiet' \
+    -append 'console=ttyS0 panic=1 oops=panic panic_on_warn=1 kasan.fault=panic dummy_hcd.num=2 quiet' \
     | tr -d '\r' | tee "$tmp/log" | sed '/^GCOV-BEGIN$/,/^GCOV-END$/d'
 grep -qx ATK-VM-PASS "$tmp/log"
 if grep -E 'BUG:|WARNING:|possible circular locking dependency|turning off the locking correctness validator' "$tmp/log"; then

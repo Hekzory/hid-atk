@@ -45,7 +45,7 @@ See [Acknowledgements](ACKNOWLEDGEMENTS.md) for the hardware reports and protoco
 
 ## Arch Linux and CachyOS
 
-VXE support and event-driven battery updates are available from v0.3.0.
+VXE support and event-driven battery updates are available from v0.3.0. Adaptive polling and USB power management start with v0.4.0.
 
 Install the headers that match your kernel, such as `linux-headers`, `linux-lts-headers` or `linux-cachyos-headers`. Review and install [hid-atk-dkms from the AUR](https://aur.archlinux.org/packages/hid-atk-dkms). With paru, for example:
 
@@ -95,15 +95,31 @@ On a cable, the driver remembers the model after the first successful battery re
 
 ### Battery notifications
 
-A valid `0x0A` status report with bit `0x40` set requests an early check. The driver reads the battery of a recognized mouse before publishing any change. This works across all supported transports. We observed the notification on the A9 Ultimate over USB and through the 8K receiver. Delivery on other models and on every charge change remains unverified. A 60-second poll covers silent devices and missed events.
+A valid `0x0A` status report with bit `0x40` set requests an early check. The driver reads the battery of a recognized mouse before publishing any change. This works across all supported transports. We observed the notification on the A9 Ultimate over USB and through the 8K receiver. Delivery on other models and on every charge change remains unverified. Periodic checks cover silent devices and missed events.
 
 The driver groups bursts over 200 ms, waits at least one second after a normal check and spaces repeated event-driven checks at least five seconds apart. A notification during a query can schedule one follow-up. These limits also apply when firmware reports a change just after a battery read.
 
 Starting with v0.3.1, voltage alone triggers a `power_supply` change notification once it differs by at least 25 mV from the last published value. Direct reads of `voltage_now` and hwmon still return the latest sample. Changes to capacity, charging state, connectivity or voltage availability bypass this threshold.
 
+### Adaptive checks and USB power management
+
+These intervals apply to battery and link queries only. The mouse's USB input rate stays unchanged.
+
+| State while USB is active | Next scheduled check |
+| --- | --- |
+| Active mouse or charging battery | 60 seconds |
+| Discharging with no pointer activity for at least 3 minutes | 3 minutes |
+| Fully charged over a cable | 5 minutes |
+| First offline reply or transient battery query failure | 10 seconds |
+| Confirmed offline receiver | 10 seconds, then 30, then 60 until it reconnects |
+
+While the driver is using a longer idle or offline interval, a nonzero mouse input report requests an early check. The driver matches the pointer and battery interfaces by physical USB device, even if multiple identical receivers are connected. It stores an activity timestamp and never stores pointer coordinates. If the input interface is closed or the mouse reconnects silently, the next scheduled check picks up the change.
+
+The driver respects the system's USB autosuspend policy. It holds an active USB device awake for the duration of a battery or link exchange. A background check never wakes a suspended USB device. The last reading can remain visible during sleep. After a short runtime suspend, a fresh sample keeps its original deadline. Overdue checks, system resume and reset-resume trigger a prompt refresh. No power management rules or configuration changes are required.
+
 ### Receiver sleep and reconnect
 
-After two explicit offline replies 10 seconds apart, the receiver reports `disconnected`. An existing battery keeps its last percentage in sysfs with `online=0` and stops reporting live voltage. It checks for reconnection every 10 seconds or sooner on a power notification. An unanswered battery or identity request triggers a retry. Three consecutive misses remove the battery until a valid sample arrives. A timeout alone never sets `online=0`.
+After two explicit offline replies 10 seconds apart, the receiver reports `disconnected`. An existing battery keeps its last percentage in sysfs with `online=0` and stops reporting live voltage. A power notification or pointer activity can bring the next link check forward. An unanswered battery or identity request triggers a retry. Three consecutive misses remove the battery until a valid sample arrives. A timeout alone never sets `online=0`.
 
 On reconnect, the driver discards the offline battery and checks the new identity before publishing a fresh sample. The CID/MID must match a known model for that exact USB vendor and product, on both cable and receiver. Only recognized models receive battery requests.
 

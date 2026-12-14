@@ -3,5 +3,6 @@
 obj-m := hid-atk.o
 hid-atk-y := driver.o faults.o
 ldflags-y := --wrap=hid_hw_open --wrap=power_supply_register --wrap=power_supply_changed
+ldflags-y += --wrap=pm_runtime_get_if_active
 ccflags-y := -Werror
 obj-m += resume.o

@@ -71,7 +71,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        series: [stable, longterm, sanitized]
+        series: [stable, longterm, sanitized, kcsan]
     outputs:
       stable: ${{ steps.export.outputs.stable }}
       longterm: ${{ steps.export.outputs.longterm }}
@@ -86,15 +86,20 @@ jobs:
       - name: Build test kernel from kernel.org
         env:
           KERNEL_DIR: ${{ runner.temp }}/linux
-          SANITIZE_KERNEL: ${{ matrix.series == 'sanitized' && '1' || '0' }}
-        run: tests/vm/build-kernel.sh ${{ matrix.series == 'sanitized' && 'stable' || matrix.series }}
+          SERIES: ${{ matrix.series }}
+        run: |
+          case "$SERIES" in
+            sanitized) SANITIZE_KERNEL=1 tests/vm/build-kernel.sh stable ;;
+            kcsan) SANITIZE_KERNEL=kcsan tests/vm/build-kernel.sh stable ;;
+            *) tests/vm/build-kernel.sh "$SERIES" ;;
+          esac
       - name: Test wired and wireless HID devices in QEMU
         id: vm
         env:
           KERNEL_DIR: ${{ runner.temp }}/linux
         run: tests/vm/run.sh
       - id: export
-        if: matrix.series != 'sanitized'
+        if: matrix.series == 'stable' || matrix.series == 'longterm'
         run: echo "${{ matrix.series }}=${{ steps.vm.outputs.coverage }}" >> "$GITHUB_OUTPUT"
 
   badge:
