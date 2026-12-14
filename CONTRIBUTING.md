@@ -32,6 +32,12 @@ Remove serial numbers, hostnames and account details from logs. A short excerpt 
 - Give each new USB VID/PID its own `atk_transport` flag and map it in `atk_devices` in `hid-atk.c` only after confirming compatibility. Include receivers in `ATK_RECEIVERS`. The driver binds to every HID interface on that USB ID. Test that unrelated models sharing the USB ID or CID/MID do not receive power queries.
 - Keep receiver link reporting independent of the paired model. Test `wireless_status` before pairing, with an unknown model and after switching models. Keep unknown models out of the battery list. Preserve pointer, keyboard, media keys and hidraw. Keep all device commands read-only.
 
+## Handle protocol differences
+
+Power notifications are handled by the shared protocol code. Adding a model requires no separate proof that it sends events. A device that stays silent continues to work through polling. Treat `0x0A` as a bitmask and schedule a check only when the power bit (`0x40`) is set. Keep the normal identity checks, retry timing and battery query.
+
+Use `ignore_power_events` only for a demonstrated incompatibility. Include the affected VID/PID, CID/MID, transport, firmware, a sanitized exchange and a regression test. Limit the exception to the affected hardware. If only one transport or firmware is affected, narrow the match accordingly. Keep the common behavior for all other devices.
+
 ## Validate
 
 Run `make test` and `make W=1` (add `LLVM=1` for a Clang kernel). Test the local module using the README instructions with a backup input device available.
@@ -53,6 +59,8 @@ tests/vm/run.sh
 ```
 
 QEMU boots a minimal kernel with dummy_hcd and USB HID gadgets for all supported receivers and wired USB IDs. The test loads the real module inside the guest, checks pointer events, battery properties, hwmon voltage and link transitions, simulates bad replies and timeouts, then disconnects the device and unloads the driver. On kernels that provide `hidinput_reset_resume`, a guest helper invokes the driver's reset-resume callbacks before the pointer and battery checks. This tests callback handling without suspending the VM.
+
+The guest replays [the A9 event](tests/power-event.h) and synthetic combined flags. It tests bursts, malformed reports, events during an outstanding query, the fallback interval, offline confirmation and unplugging with a refresh queued.
 
 A second pass relinks the same instrumented driver object with test-only wrappers for `hid_hw_open` and `power_supply_register`. It verifies that input survives an unavailable vendor interface and battery registration recovers after an allocation failure. The wrappers and helper stay in the VM test build.
 

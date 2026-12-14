@@ -45,7 +45,7 @@ See [Acknowledgements](ACKNOWLEDGEMENTS.md) for the hardware reports and protoco
 
 ## Arch Linux and CachyOS
 
-VXE support is currently on `main` and is absent from v0.2.0. To try it, [build from source](#build-and-test-locally).
+VXE support and event-driven battery updates are available from v0.3.0.
 
 Install the headers that match your kernel, such as `linux-headers`, `linux-lts-headers` or `linux-cachyos-headers`. Review and install [hid-atk-dkms from the AUR](https://aur.archlinux.org/packages/hid-atk-dkms). With paru, for example:
 
@@ -82,7 +82,15 @@ The battery should have `SCOPE=Device` and a capacity from 0 to 100. UPower and 
 
 The module binds to the device's HID interfaces and keeps standard HID input and hidraw access. Only USB interface 1 receives queries. The driver checks for the Compx application (usage page `0xff02`, usage `0x02`) and 16-byte input and output payloads on report `0x08`. While connected, it checks the paired model and reads the battery roughly once per minute. The receiver also reports the radio link state. It never changes profiles, pairing or firmware. No additional daemon or hidraw permission rule is needed.
 
-After two explicit offline replies 10 seconds apart, the receiver reports `disconnected`. An existing battery keeps its last percentage in sysfs with `online=0` and stops reporting live voltage. It checks for reconnection every 10 seconds. An unanswered battery or identity request triggers a retry. Three consecutive misses remove the battery until a valid sample arrives. A timeout alone never sets `online=0`.
+### Battery notifications
+
+A valid `0x0A` status report with bit `0x40` set requests an early check. The driver verifies the mouse identity and reads the battery before publishing any change. This works across all supported transports. We observed the notification on the A9 Ultimate over USB and through the 8K receiver. Delivery on other models and on every charge change remains unverified. A 60-second poll covers silent devices and missed events.
+
+The driver groups bursts over 200 ms, waits at least one second after a normal check and spaces repeated event-driven checks at least five seconds apart. A notification during a query can schedule one follow-up. These limits also apply when firmware reports a change just after a battery read.
+
+### Receiver sleep and reconnect
+
+After two explicit offline replies 10 seconds apart, the receiver reports `disconnected`. An existing battery keeps its last percentage in sysfs with `online=0` and stops reporting live voltage. It checks for reconnection every 10 seconds or sooner on a power notification. An unanswered battery or identity request triggers a retry. Three consecutive misses remove the battery until a valid sample arrives. A timeout alone never sets `online=0`.
 
 On reconnect, the driver discards the offline battery and checks the new identity before publishing a fresh sample. The CID/MID must match a known model for that exact USB vendor and product, on both cable and receiver. Only recognized models receive battery requests.
 

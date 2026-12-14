@@ -13,18 +13,26 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "../power-event.h"
+
 static int fd;
 static int wireless;
 static int beken;
 static const char link_path[] = "/sys/bus/usb/devices/*:1.1/wireless_status";
 
-static void request(uint8_t cmd)
+static void expect_request(int timeout_ms, int ready)
 {
 	struct pollfd pfd = { .fd = fd, .events = POLLIN };
+
+	assert(poll(&pfd, 1, timeout_ms) == ready);
+}
+
+static void request(uint8_t cmd)
+{
 	uint8_t data[32];
 	uint8_t expected[17] = { 8, cmd, [16] = 0x55 - 8 - cmd };
 
-	assert(poll(&pfd, 1, 75000) == 1);
+	expect_request(75000, 1);
 	assert(read(fd, data, sizeof(data)) == 17);
 	assert(!memcmp(data, expected, sizeof(expected)));
 }
@@ -46,6 +54,11 @@ static void reply_frame(uint8_t cmd, uint8_t len, uint8_t a, uint8_t b, int corr
 static void reply(uint8_t cmd, uint8_t a, uint8_t b, int corrupt)
 {
 	reply_frame(cmd, cmd == 3 ? (beken ? 4 : 1) : 2, a, b, corrupt);
+}
+
+static void power_event(void)
+{
+	assert(write(fd, a9_power_event, sizeof(a9_power_event)) == 17);
 }
 
 static void identity_request(void)
@@ -142,6 +155,39 @@ static void check_unknown_receiver(void)
 	reply(0x10, 1, 0xff, 0);
 }
 
+static void check_events(void)
+{
+	puts("ATK: ignore corrupt, empty and unrelated status reports");
+	reply_frame(0x0a, 10, 0x40, 0, 1);
+	reply_frame(0x0a, 0, 0x40, 0, 0);
+	reply_frame(0x0a, 10, 0x07, 0, 0);
+	expect_request(2000, 0);
+
+	puts("ATK: coalesce a burst, preserve a pending power query");
+	for (int i = 0; i < 16; ++i)
+		power_event();
+	expect_request(2000, 1);
+	identify();
+	reply_frame(0x0a, 10, 0x41, 0, 0);
+	reply(4, 66, 1, 0);
+	expect("capacity", "66");
+	expect("status", "Charging");
+
+	/* A hint during the query schedules one rate-limited follow-up. */
+	expect_request(3500, 0);
+	expect_request(3500, 1);
+	identify();
+	reply(4, 67, 1, 0);
+	expect("capacity", "67");
+
+	puts("ATK: missing events fall back to the normal minute poll");
+	expect_request(55000, 0);
+	expect_request(15000, 1);
+	identify();
+	reply(4, 65, 0, 0);
+	expect("capacity", "65");
+}
+
 static void check_f1(void)
 {
 	puts("ATK: F1 Ultimate 2.0 (synthetic, hardware unverified)");
@@ -156,6 +202,13 @@ static void check_f1(void)
 	expect("voltage_now", "4017000");
 	expect("online", wireless ? "1" : NULL);
 	expect(link_path, wireless ? "connected" : NULL);
+	power_event();
+	expect_request(2500, 1);
+	identity_request();
+	reply(0x10, 1, 8, 0);
+	request(4);
+	reply(4, 94, !wireless, 0);
+	expect("capacity", "94");
 	check_pointer();
 }
 
@@ -164,6 +217,9 @@ static void check_r1(void)
 	puts("ATK: VXE R1 SE+ (synthetic, hardware unverified)");
 	identity_request();
 	reply(0x10, 1, 3, 0); /* No A9 battery on a VXE transport. */
+	usleep(100000);
+	power_event();
+	expect_request(2500, 1);
 	identity_request();
 	expect("capacity", NULL);
 	reply(0x10, 2, 32, 0);
@@ -177,6 +233,13 @@ static void check_r1(void)
 	expect(link_path, wireless ? "connected" : NULL);
 	expect("voltage_now", NULL);
 	expect("/sys/class/power_supply/atk-*-battery/hwmon*/in0_input", NULL);
+	reply_frame(0x0a, 10, 0x42, 0, 0);
+	expect_request(7000, 1);
+	identity_request();
+	reply(0x10, 2, 32, 0);
+	request(4);
+	reply(4, 96, !wireless, 0);
+	expect("capacity", "96");
 	check_pointer();
 	if (wireless) {
 		request(3);
@@ -288,6 +351,7 @@ int main(int argc, char **argv)
 	expect("voltage_now", "4017000");
 	expect("/sys/class/power_supply/atk-*-battery/hwmon*/in0_input", "4017");
 	expect("online", wireless ? "1" : NULL);
+	check_events();
 	puts("ATK: ignore truncated identity and invalid charge with valid checksums");
 	identity_request();
 	reply_frame(0x10, 1, 1, 0xff, 0);
@@ -301,6 +365,9 @@ int main(int argc, char **argv)
 		puts("ATK: confirm link loss, keep the sample and recover");
 		request(3);
 		reply(3, 0, 0, 0);
+		usleep(100000);
+		power_event();
+		expect_request(8500, 0);
 		request(3);
 		expect("online", "1");
 		reply(3, 0, 0, 0);
@@ -308,6 +375,8 @@ int main(int argc, char **argv)
 		expect(link_path, "disconnected");
 		expect("capacity", "65");
 		expect("status", "Unknown");
+		power_event();
+		expect_request(7000, 1);
 		identify();
 		reply(4, 65, 0, 0);
 		expect("online", "1");
@@ -347,6 +416,9 @@ int main(int argc, char **argv)
 	expect("capacity", "15");
 	expect("model_name", "ATK A9 Ultimate");
 	expect(link_path, wireless ? "connected" : NULL);
+	puts("ATK: unplug with a refresh queued");
+	power_event();
+	usleep(100000);
 	close(fd);
 	return 0;
 }

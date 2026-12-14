@@ -12,6 +12,8 @@
 #define ATK_INTERFACE	1
 #define ATK_INTERVAL	(60 * HZ)
 #define ATK_RETRY	(10 * HZ)
+#define ATK_COALESCE	msecs_to_jiffies(200)
+#define ATK_COOLDOWN	(5 * HZ)
 
 struct atk_battery {
 	const struct atk_model *model;
@@ -28,10 +30,14 @@ struct atk_device {
 	struct hid_device *hid;
 	struct delayed_work poll;
 	struct completion done;
-	spinlock_t lock; /* protects the pending command and reply */
+	spinlock_t lock; /* protects command completion and poll scheduling */
 	u8 pending;
 	u8 reply[4];
 	u8 *request;
+	unsigned long poll_at;
+	unsigned long refresh_after;
+	bool refresh_pending;
+	bool stopping;
 
 	enum atk_transport transport;
 	struct usb_interface *receiver; /* NULL on a wired mouse */
@@ -86,6 +92,21 @@ static int atk_get_property(struct power_supply *supply,
 	return 0;
 }
 
+/* Called under lock. The first event can only bring the deadline forward.
+ * During a poll the worker consumes the hint when it rearms the timer.
+ */
+static void atk_refresh(struct atk_device *atk)
+{
+	unsigned long now = jiffies;
+	unsigned long when = now + ATK_COALESCE;
+
+	atk->refresh_pending = true;
+	if (time_before(when, atk->refresh_after))
+		when = atk->refresh_after;
+	if (time_before(when, atk->poll_at))
+		mod_delayed_work(system_freezable_wq, &atk->poll, when - now);
+}
+
 static int atk_raw_event(struct hid_device *hid, struct hid_report *report,
 			 u8 *data, int size)
 {
@@ -100,6 +121,9 @@ static int atk_raw_event(struct hid_device *hid, struct hid_report *report,
 		memcpy(atk->reply, data + 6, sizeof(atk->reply));
 		atk->pending = 0;
 		complete(&atk->done);
+	} else if (!atk->stopping && !atk->refresh_pending &&
+		   atk_power_event(data, size, READ_ONCE(atk->battery.model))) {
+		atk_refresh(atk);
 	}
 	spin_unlock_irqrestore(&atk->lock, flags);
 	return 0; /* Preserve delivery to hidraw and the input subsystem. */
@@ -140,7 +164,7 @@ static void atk_forget(struct atk_battery *bat)
 	if (bat->supply)
 		power_supply_unregister(bat->supply);
 	bat->supply = NULL;
-	bat->model = NULL;
+	WRITE_ONCE(bat->model, NULL);
 	bat->misses = 0;
 	bat->online = false;
 }
@@ -217,7 +241,7 @@ static unsigned long atk_poll_mouse(struct atk_device *atk)
 	WRITE_ONCE(bat->percent, percent);
 	WRITE_ONCE(bat->status, status);
 	if (!bat->supply) {
-		bat->model = model;
+		WRITE_ONCE(bat->model, model);
 		bat->desc.properties = &atk_props[!atk->receiver];
 		bat->desc.num_properties = ARRAY_SIZE(atk_props) - !atk->receiver -
 					   !model->has_voltage;
@@ -246,10 +270,35 @@ static void atk_poll(struct work_struct *work)
 	struct atk_device *atk = container_of(to_delayed_work(work),
 					      struct atk_device, poll);
 	unsigned long delay = ATK_RETRY;
+	unsigned long flags, cooldown, now;
+	bool refresh;
+
+	spin_lock_irqsave(&atk->lock, flags);
+	atk->poll_at = jiffies;
+	refresh = atk->refresh_pending;
+	atk->refresh_pending = false;
+	spin_unlock_irqrestore(&atk->lock, flags);
 
 	if (!atk->receiver || atk_receiver_ready(atk))
 		delay = atk_poll_mouse(atk);
-	queue_delayed_work(system_freezable_wq, &atk->poll, delay);
+
+	/* Rate-limit repeated hints. Preserve the full retry interval for a
+	 * first offline reply or a failed query, but allow early wake-ups.
+	 */
+	cooldown = refresh ? ATK_COOLDOWN : HZ;
+	if (delay == ATK_RETRY && (!atk->receiver ||
+	    atk->receiver->wireless_status != USB_WIRELESS_STATUS_DISCONNECTED))
+		cooldown = ATK_RETRY;
+
+	spin_lock_irqsave(&atk->lock, flags);
+	now = jiffies;
+	atk->refresh_after = now + cooldown;
+	if (atk->refresh_pending)
+		delay = cooldown;
+	atk->poll_at = now + delay;
+	if (!atk->stopping)
+		queue_delayed_work(system_freezable_wq, &atk->poll, delay);
+	spin_unlock_irqrestore(&atk->lock, flags);
 }
 
 static bool atk_has_reports(struct hid_device *hid)
@@ -310,6 +359,8 @@ static int atk_probe(struct hid_device *hid, const struct hid_device_id *id)
 		hid_warn(hid, "battery interface open failed: %d\n", ret);
 		return 0;
 	}
+	atk->poll_at = jiffies + HZ;
+	atk->refresh_after = atk->poll_at;
 	hid_set_drvdata(hid, atk);
 	queue_delayed_work(system_freezable_wq, &atk->poll, HZ);
 	return 0;
@@ -318,8 +369,12 @@ static int atk_probe(struct hid_device *hid, const struct hid_device_id *id)
 static void atk_remove(struct hid_device *hid)
 {
 	struct atk_device *atk = hid_get_drvdata(hid);
+	unsigned long flags;
 
 	if (atk) {
+		spin_lock_irqsave(&atk->lock, flags);
+		atk->stopping = true;
+		spin_unlock_irqrestore(&atk->lock, flags);
 		cancel_delayed_work_sync(&atk->poll);
 		atk_forget(&atk->battery);
 		if (atk->receiver)

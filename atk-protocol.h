@@ -30,6 +30,8 @@ enum atk_transport {
 #define ATK_IDENTITY	0x10
 #define ATK_LINK	0x03
 #define ATK_POWER	0x04
+#define ATK_EVENT	0x0a
+#define ATK_EVENT_POWER	0x40
 #define ATK_SUM		0x55
 
 struct atk_model {
@@ -38,15 +40,16 @@ struct atk_model {
 	u8 mid;
 	const char *name;
 	bool has_voltage;
+	bool ignore_power_events; /* Only for documented firmware quirks. */
 };
 
 /* CID/MID pairs can collide across product families. */
 static const struct atk_model atk_models[] = {
-	{ ATK_A9_USB | ATK_DONGLE_8K, 1, 3, "ATK A9 Ultimate", true },
+	{ ATK_A9_USB | ATK_DONGLE_8K, 1, 3, "ATK A9 Ultimate", .has_voltage = true },
 	/* F1 hardware unverified locally. See ACKNOWLEDGEMENTS.md. */
-	{ ATK_F1_V2_USB | ATK_DONGLE_8K, 1, 8, "ATK F1 Ultimate 2.0", true },
+	{ ATK_F1_V2_USB | ATK_DONGLE_8K, 1, 8, "ATK F1 Ultimate 2.0", .has_voltage = true },
 	/* R1 SE+ hardware unverified. Bytes after the charge flag may be padding. */
-	{ VXE_R1_USB | VXE_R1_BEKEN | VXE_R1_NORDIC, 2, 32, "VXE R1 SE+", false },
+	{ VXE_R1_USB | VXE_R1_BEKEN | VXE_R1_NORDIC, 2, 32, "VXE R1 SE+", .has_voltage = false },
 };
 
 static inline const struct atk_model *atk_find_model(enum atk_transport transport,
@@ -61,8 +64,7 @@ static inline const struct atk_model *atk_find_model(enum atk_transport transpor
 	return NULL;
 }
 
-static inline bool atk_valid_reply(const u8 *p, int len, u8 command,
-				   enum atk_transport transport)
+static inline bool atk_valid_frame(const u8 *p, int len, u8 command)
 {
 	u8 sum = 0;
 	int i;
@@ -74,7 +76,20 @@ static inline bool atk_valid_reply(const u8 *p, int len, u8 command,
 	for (i = 0; i < ATK_SIZE; ++i)
 		sum += p[i];
 
-	if (sum != ATK_SUM)
+	return sum == ATK_SUM;
+}
+
+/* A status event carries a bitmask, never a battery sample. */
+static inline bool atk_power_event(const u8 *p, int len, const struct atk_model *model)
+{
+	return atk_valid_frame(p, len, ATK_EVENT) && p[5] >= 1 &&
+	       (p[6] & ATK_EVENT_POWER) && (!model || !model->ignore_power_events);
+}
+
+static inline bool atk_valid_reply(const u8 *p, int len, u8 command,
+				   enum atk_transport transport)
+{
+	if (!atk_valid_frame(p, len, command))
 		return false;
 	/* The Beken receiver can include its three RF ID bytes in the length. */
 	if (command == ATK_LINK)

@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "../atk-protocol.h"
+#include "power-event.h"
 
 static void checksum(u8 *p)
 {
@@ -12,6 +13,47 @@ static void checksum(u8 *p)
 	for (int i = 0; i < ATK_SIZE - 1; ++i)
 		sum += p[i];
 	p[ATK_SIZE - 1] = ATK_SUM - sum;
+}
+
+static void check_events(void)
+{
+	const struct atk_model quirk = { .ignore_power_events = true };
+	u8 event[ATK_SIZE];
+
+	assert(sizeof(a9_power_event) == sizeof(event));
+	memcpy(event, a9_power_event, sizeof(event));
+	assert(atk_power_event(event, ATK_SIZE, NULL));
+	assert(!atk_power_event(event, ATK_SIZE, &quirk));
+	for (size_t i = 0; i < ARRAY_SIZE(atk_models); ++i)
+		assert(atk_power_event(event, ATK_SIZE, &atk_models[i]) ==
+		       !atk_models[i].ignore_power_events);
+	assert(!atk_valid_reply(event, ATK_SIZE, ATK_POWER, ATK_A9_USB));
+	assert(!atk_valid_reply(event, ATK_SIZE, ATK_IDENTITY, ATK_A9_USB));
+	assert(!atk_valid_reply(event, ATK_SIZE, ATK_LINK, ATK_DONGLE_8K));
+	for (int i = 0; i < ATK_SIZE; ++i) {
+		assert(!atk_power_event(event, i, NULL));
+		event[i] ^= 1;
+		assert(!atk_power_event(event, ATK_SIZE, NULL));
+		event[i] ^= 1;
+	}
+	assert(!atk_power_event(event, ATK_SIZE + 1, NULL));
+	for (int i = 0; i < 5; ++i) {
+		event[i] ^= 1;
+		checksum(event);
+		assert(!atk_power_event(event, ATK_SIZE, NULL));
+		event[i] ^= 1;
+	}
+	for (int i = 0; i <= 255; ++i) {
+		event[5] = i;
+		checksum(event);
+		assert(atk_power_event(event, ATK_SIZE, NULL) == (i >= 1 && i <= 10));
+	}
+	event[5] = 10;
+	for (int i = 0; i <= 255; ++i) {
+		event[6] = i;
+		checksum(event);
+		assert(atk_power_event(event, ATK_SIZE, NULL) == !!(i & 0x40));
+	}
 }
 
 /* Synthetic frames with the identity and charge bytes reported by OpenMouse. */
@@ -96,6 +138,7 @@ int main(void)
 	assert(atk_find_model(ATK_A9_USB, 1, 3)->has_voltage);
 	assert(atk_find_model(ATK_F1_V2_USB, 1, 8)->has_voltage);
 	check_r1();
+	check_events();
 
 	assert(atk_valid_reply(wired, sizeof(wired), ATK_POWER, ATK_A9_USB));
 	assert(wired[6] == 80 && wired[7] == 1);
