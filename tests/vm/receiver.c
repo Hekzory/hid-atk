@@ -15,6 +15,7 @@
 
 static int fd;
 static int wireless;
+static const char link_path[] = "/sys/bus/usb/devices/*:1.1/wireless_status";
 
 static void request(uint8_t cmd)
 {
@@ -118,6 +119,45 @@ static void check_pointer(void)
 	close(mouse);
 }
 
+static void check_unknown_receiver(void)
+{
+	puts("ATK: receiver reports the link without a known mouse");
+	request(3);
+	reply(3, 0, 0, 0);
+	request(3);
+	expect(link_path, NULL);
+	reply(3, 0, 0, 0);
+	expect(link_path, "disconnected");
+	expect("capacity", NULL);
+	identity_request();
+	reply(0x10, 1, 0xff, 0);
+	expect(link_path, "connected");
+	request(3);
+	expect("capacity", NULL);
+	check_pointer();
+	/* A dropped status query cannot manufacture a disconnect. */
+	request(0x10);
+	expect(link_path, "connected");
+	reply(0x10, 1, 0xff, 0);
+}
+
+static void check_f1(void)
+{
+	puts("ATK: F1 Ultimate 2.0 (synthetic, hardware unverified)");
+	identity_request();
+	reply(0x10, 1, 8, 0);
+	request(4);
+	expect("capacity", NULL);
+	reply(4, 95, !wireless, 0);
+	expect("model_name", "ATK F1 Ultimate 2.0");
+	expect("capacity", "95");
+	expect("status", wireless ? "Discharging" : "Charging");
+	expect("voltage_now", "4017000");
+	expect("online", wireless ? "1" : NULL);
+	expect(link_path, wireless ? "connected" : NULL);
+	check_pointer();
+}
+
 /* A virtual mouse can report BUS_USB without a USB interface as its parent. */
 static void check_uhid(void)
 {
@@ -176,9 +216,19 @@ int main(int argc, char **argv)
 		close(fd);
 		return 0;
 	}
-	puts("ATK: unknown model");
+	if (wireless)
+		check_unknown_receiver();
+	if (!strcmp(argv[1], "0x11e4")) {
+		identity_request();
+		reply(0x10, 1, 3, 0); /* A9 identity on the F1 cable */
+		check_f1();
+		close(fd);
+		return 0;
+	}
+
+	puts("ATK: unknown or mismatched model");
 	identity_request();
-	reply(0x10, 1, 0xff, 0);
+	reply(0x10, 1, wireless ? 0xff : 8, 0);
 	identity_request();
 	expect("capacity", NULL);
 	reply(0x10, 1, 3, 0);
@@ -210,11 +260,13 @@ int main(int argc, char **argv)
 		expect("online", "1");
 		reply(3, 0, 0, 0);
 		expect("online", "0");
+		expect(link_path, "disconnected");
 		expect("capacity", "65");
 		expect("status", "Unknown");
 		identify();
 		reply(4, 65, 0, 0);
 		expect("online", "1");
+		expect(link_path, "connected");
 		expect("voltage_now", "4017000");
 	}
 
@@ -240,12 +292,16 @@ int main(int argc, char **argv)
 	identify();
 	reply(4, 21, 0, 0);
 	expect("capacity", "21");
+	if (wireless)
+		check_f1(); /* Switch directly from A9 to F1. */
 	identity_request();
 	reply(0x10, 1, 0xff, 0);
 	expect("capacity", NULL);
 	identify();
 	reply(4, 15, 0, 0);
 	expect("capacity", "15");
+	expect("model_name", "ATK A9 Ultimate");
+	expect(link_path, wireless ? "connected" : NULL);
 	close(fd);
 	return 0;
 }

@@ -13,6 +13,10 @@ typedef uint8_t u8;
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 #endif
 
+#define ATK_RECEIVER_PID	0x11d9
+#define ATK_A9_PID		0x11b6
+#define ATK_F1_V2_PID		0x11e4
+
 #define ATK_REPORT_ID	0x08
 #define ATK_SIZE	17
 #define ATK_IDENTITY	0x10
@@ -21,22 +25,26 @@ typedef uint8_t u8;
 #define ATK_SUM		0x55
 
 struct atk_model {
+	unsigned int wired_pid;
 	u8 cid;
 	u8 mid;
 	const char *name;
 };
 
-/* A receiver PID can be shared by several mice. */
+/* Compx report 8 on this receiver or the matching wired product only. */
 static const struct atk_model atk_models[] = {
-	{ 1, 3, "ATK A9 Ultimate" },
+	{ ATK_A9_PID, 1, 3, "ATK A9 Ultimate" },
+	/* F1 hardware unverified locally. See external captures in README. */
+	{ ATK_F1_V2_PID, 1, 8, "ATK F1 Ultimate 2.0" },
 };
 
-static inline const struct atk_model *atk_find_model(u8 cid, u8 mid)
+static inline const struct atk_model *atk_find_model(unsigned int pid, u8 cid, u8 mid)
 {
 	size_t i;
 
 	for (i = 0; i < ARRAY_SIZE(atk_models); ++i)
-		if (atk_models[i].cid == cid && atk_models[i].mid == mid)
+		if ((pid == ATK_RECEIVER_PID || pid == atk_models[i].wired_pid) &&
+		    atk_models[i].cid == cid && atk_models[i].mid == mid)
 			return &atk_models[i];
 	return NULL;
 }
@@ -64,7 +72,7 @@ static inline bool atk_valid_reply(const u8 *p, int len, u8 command)
 	return command == ATK_IDENTITY;
 }
 
-/* The A9 reports length 2 but includes big-endian mV in the next two
+/* Compx reports length 2 but includes big-endian mV in the next two
  * checksum-protected bytes. Do not report missing or implausible readings.
  */
 static inline int atk_voltage_uv(const u8 *payload)

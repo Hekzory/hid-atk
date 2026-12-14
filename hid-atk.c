@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Battery reporting for ATK mice using the Compx HID protocol. */
+/* Receiver link and battery reporting for ATK mice using the Compx HID protocol. */
 #include <linux/completion.h>
 #include <linux/hid.h>
 #include <linux/module.h>
@@ -9,12 +9,22 @@
 
 #include "atk-protocol.h"
 
-#define ATK_WIRELESS	1
 #define ATK_INTERFACE	1
 #define ATK_INTERVAL	(60 * HZ)
 #define ATK_RETRY	(10 * HZ)
 
 struct atk_battery {
+	const struct atk_model *model;
+	struct power_supply *supply;
+	struct power_supply_desc desc;
+	unsigned int misses;
+	bool online;
+	int voltage_uv;
+	int percent;
+	int status;
+};
+
+struct atk_device {
 	struct hid_device *hid;
 	struct delayed_work poll;
 	struct completion done;
@@ -23,16 +33,9 @@ struct atk_battery {
 	u8 reply[4];
 	u8 *request;
 
-	const struct atk_model *model;
-	struct power_supply *supply;
-	struct power_supply_desc desc;
-	unsigned int misses;
-	bool wireless;
+	struct usb_interface *receiver; /* NULL on a wired mouse */
 	bool offline_pending;
-	bool online;
-	int voltage_uv;
-	int percent;
-	int status;
+	struct atk_battery battery;
 };
 
 static enum power_supply_property atk_props[] = {
@@ -84,49 +87,49 @@ static int atk_get_property(struct power_supply *supply,
 static int atk_raw_event(struct hid_device *hid, struct hid_report *report,
 			 u8 *data, int size)
 {
-	struct atk_battery *bat = hid_get_drvdata(hid);
+	struct atk_device *atk = hid_get_drvdata(hid);
 	unsigned long flags;
 
-	if (!bat || report->id != ATK_REPORT_ID)
+	if (!atk || report->id != ATK_REPORT_ID)
 		return 0;
 
-	spin_lock_irqsave(&bat->lock, flags);
-	if (bat->pending && atk_valid_reply(data, size, bat->pending)) {
-		memcpy(bat->reply, data + 6, sizeof(bat->reply));
-		bat->pending = 0;
-		complete(&bat->done);
+	spin_lock_irqsave(&atk->lock, flags);
+	if (atk->pending && atk_valid_reply(data, size, atk->pending)) {
+		memcpy(atk->reply, data + 6, sizeof(atk->reply));
+		atk->pending = 0;
+		complete(&atk->done);
 	}
-	spin_unlock_irqrestore(&bat->lock, flags);
+	spin_unlock_irqrestore(&atk->lock, flags);
 	return 0; /* Preserve delivery to hidraw and the input subsystem. */
 }
 
 /* Only the polling worker sends requests. The USB buffer must be DMA safe. */
-static bool atk_query(struct atk_battery *bat, u8 command, u8 *payload)
+static bool atk_query(struct atk_device *atk, u8 command, u8 *payload)
 {
 	unsigned long flags;
 	bool ok;
 	int ret;
 
-	memset(bat->request, 0, ATK_SIZE);
-	bat->request[0] = ATK_REPORT_ID;
-	bat->request[1] = command;
-	bat->request[ATK_SIZE - 1] = ATK_SUM - ATK_REPORT_ID - command;
+	memset(atk->request, 0, ATK_SIZE);
+	atk->request[0] = ATK_REPORT_ID;
+	atk->request[1] = command;
+	atk->request[ATK_SIZE - 1] = ATK_SUM - ATK_REPORT_ID - command;
 
-	spin_lock_irqsave(&bat->lock, flags);
-	reinit_completion(&bat->done);
-	bat->pending = command;
-	spin_unlock_irqrestore(&bat->lock, flags);
+	spin_lock_irqsave(&atk->lock, flags);
+	reinit_completion(&atk->done);
+	atk->pending = command;
+	spin_unlock_irqrestore(&atk->lock, flags);
 
-	ret = hid_hw_raw_request(bat->hid, ATK_REPORT_ID, bat->request,
+	ret = hid_hw_raw_request(atk->hid, ATK_REPORT_ID, atk->request,
 				 ATK_SIZE, HID_OUTPUT_REPORT, HID_REQ_SET_REPORT);
 	ok = ret == ATK_SIZE &&
-		wait_for_completion_timeout(&bat->done, msecs_to_jiffies(500));
+		wait_for_completion_timeout(&atk->done, msecs_to_jiffies(500));
 
-	spin_lock_irqsave(&bat->lock, flags);
-	bat->pending = 0;
+	spin_lock_irqsave(&atk->lock, flags);
+	atk->pending = 0;
 	if (ok)
-		memcpy(payload, bat->reply, sizeof(bat->reply));
-	spin_unlock_irqrestore(&bat->lock, flags);
+		memcpy(payload, atk->reply, sizeof(atk->reply));
+	spin_unlock_irqrestore(&atk->lock, flags);
 	return ok;
 }
 
@@ -136,45 +139,64 @@ static void atk_forget(struct atk_battery *bat)
 		power_supply_unregister(bat->supply);
 	bat->supply = NULL;
 	bat->model = NULL;
+	bat->misses = 0;
+	bat->online = false;
 }
 
-static void atk_poll(struct work_struct *work)
+/* The receiver answers even if there is no supported mouse or battery. */
+static bool atk_receiver_ready(struct atk_device *atk)
 {
-	struct atk_battery *bat = container_of(to_delayed_work(work),
-					       struct atk_battery, poll);
+	struct atk_battery *bat = &atk->battery;
+	u8 link[4];
+
+	if (!atk_query(atk, ATK_LINK, link)) {
+		/* Keep a confirmed disconnect until a positive link reply. */
+		atk->offline_pending = false;
+		return atk->receiver->wireless_status != USB_WIRELESS_STATUS_DISCONNECTED;
+	}
+	if (link[0]) {
+		atk->offline_pending = false;
+		/* Never bring a previous pairing's stale battery back online. */
+		if (bat->supply && !bat->online)
+			atk_forget(bat);
+		usb_set_wireless_status(atk->receiver, USB_WIRELESS_STATUS_CONNECTED);
+		return true;
+	}
+
+	bat->misses = 0;
+	if (!atk->offline_pending) {
+		atk->offline_pending = true;
+		return false;
+	}
+
+	usb_set_wireless_status(atk->receiver, USB_WIRELESS_STATUS_DISCONNECTED);
+	if (bat->supply && bat->online) {
+		WRITE_ONCE(bat->online, false);
+		WRITE_ONCE(bat->voltage_uv, 0);
+		WRITE_ONCE(bat->status, POWER_SUPPLY_STATUS_UNKNOWN);
+		power_supply_changed(bat->supply);
+	}
+	return false;
+}
+
+static unsigned long atk_poll_mouse(struct atk_device *atk)
+{
+	struct atk_battery *bat = &atk->battery;
 	struct power_supply_config cfg = { .drv_data = bat };
-	unsigned long delay = ATK_INTERVAL;
 	const struct atk_model *model;
 	u8 payload[4], percent, charging;
 	int status, voltage_uv;
 	bool changed;
 
-	/* Sleeping mice may briefly lose the radio link. Only two explicit
-	 * offline reports can hide a known battery from UPower.
-	 */
-	if (bat->wireless && atk_query(bat, ATK_LINK, payload) && !payload[0]) {
-		bat->misses = 0;
-		if (bat->supply && bat->online && bat->offline_pending) {
-			WRITE_ONCE(bat->online, false);
-			WRITE_ONCE(bat->voltage_uv, 0);
-			WRITE_ONCE(bat->status, POWER_SUPPLY_STATUS_UNKNOWN);
-			power_supply_changed(bat->supply);
-		}
-		bat->offline_pending = true;
-		delay = ATK_RETRY;
-		goto out;
-	}
-	bat->offline_pending = false;
-
 	/* Recheck identity in case the receiver was paired to another mouse. */
-	if (!atk_query(bat, ATK_IDENTITY, payload))
+	if (!atk_query(atk, ATK_IDENTITY, payload))
 		goto missed;
-	model = atk_find_model(payload[0], payload[1]);
+	model = atk_find_model(atk->hid->product, payload[0], payload[1]);
 	if (bat->model != model)
 		atk_forget(bat);
 	if (!model)
-		goto out;
-	if (!atk_query(bat, ATK_POWER, payload))
+		return ATK_INTERVAL;
+	if (!atk_query(atk, ATK_POWER, payload))
 		goto missed;
 
 	bat->misses = 0;
@@ -195,9 +217,9 @@ static void atk_poll(struct work_struct *work)
 	WRITE_ONCE(bat->percent, percent);
 	WRITE_ONCE(bat->status, status);
 	if (!bat->supply) {
-		bat->supply = power_supply_register(&bat->hid->dev, &bat->desc, &cfg);
+		bat->supply = power_supply_register(&atk->hid->dev, &bat->desc, &cfg);
 		if (IS_ERR(bat->supply)) {
-			dev_warn_ratelimited(&bat->hid->dev,
+			dev_warn_ratelimited(&atk->hid->dev,
 					     "battery registration failed: %ld\n",
 					     PTR_ERR(bat->supply));
 			bat->supply = NULL;
@@ -205,18 +227,25 @@ static void atk_poll(struct work_struct *work)
 	} else if (changed) {
 		power_supply_changed(bat->supply);
 	}
-	goto out;
+	return ATK_INTERVAL;
 
 missed:
 	/* Tolerate a transient timeout. Never synthesize a 0% reading. */
-	if (bat->misses < 2) {
-		bat->misses++;
-		delay = ATK_RETRY;
-	} else {
-		atk_forget(bat);
-	}
-out:
-	queue_delayed_work(system_freezable_wq, &bat->poll, delay);
+	if (++bat->misses < 3)
+		return ATK_RETRY;
+	atk_forget(bat);
+	return ATK_INTERVAL;
+}
+
+static void atk_poll(struct work_struct *work)
+{
+	struct atk_device *atk = container_of(to_delayed_work(work),
+					      struct atk_device, poll);
+	unsigned long delay = ATK_RETRY;
+
+	if (!atk->receiver || atk_receiver_ready(atk))
+		delay = atk_poll_mouse(atk);
+	queue_delayed_work(system_freezable_wq, &atk->poll, delay);
 }
 
 static bool atk_has_reports(struct hid_device *hid)
@@ -225,11 +254,13 @@ static bool atk_has_reports(struct hid_device *hid)
 
 	in = hid->report_enum[HID_INPUT_REPORT].report_id_hash[ATK_REPORT_ID];
 	out = hid->report_enum[HID_OUTPUT_REPORT].report_id_hash[ATK_REPORT_ID];
-	return in && out && in->size == 128 && out->size == 128;
+	return in && out && in->size == 128 && out->size == 128 &&
+	       in->application == 0xff020002 && out->application == 0xff020002;
 }
 
 static int atk_probe(struct hid_device *hid, const struct hid_device_id *id)
 {
+	struct atk_device *atk;
 	struct atk_battery *bat;
 	struct usb_interface *intf;
 	int ret;
@@ -250,42 +281,46 @@ static int atk_probe(struct hid_device *hid, const struct hid_device_id *id)
 	    !atk_has_reports(hid))
 		return 0;
 
-	bat = devm_kzalloc(&hid->dev, sizeof(*bat), GFP_KERNEL);
-	if (!bat)
+	atk = devm_kzalloc(&hid->dev, sizeof(*atk), GFP_KERNEL);
+	if (!atk)
 		return 0;
-	bat->request = devm_kmalloc(&hid->dev, ATK_SIZE, GFP_KERNEL);
-	if (!bat->request)
+	atk->request = devm_kmalloc(&hid->dev, ATK_SIZE, GFP_KERNEL);
+	if (!atk->request)
 		return 0;
+	bat = &atk->battery;
 	bat->desc.name = devm_kasprintf(&hid->dev, GFP_KERNEL, "atk-%s-battery",
 				       dev_name(&hid->dev));
 	if (!bat->desc.name)
 		return 0;
 	bat->desc.type = POWER_SUPPLY_TYPE_BATTERY;
 	bat->desc.properties = atk_props;
-	bat->wireless = id->driver_data == ATK_WIRELESS;
-	bat->desc.num_properties = ARRAY_SIZE(atk_props) - !bat->wireless;
+	if (id->product == ATK_RECEIVER_PID)
+		atk->receiver = intf;
+	bat->desc.num_properties = ARRAY_SIZE(atk_props) - !atk->receiver;
 	bat->desc.get_property = atk_get_property;
-	bat->hid = hid;
-	spin_lock_init(&bat->lock);
-	init_completion(&bat->done);
-	INIT_DELAYED_WORK(&bat->poll, atk_poll);
+	atk->hid = hid;
+	spin_lock_init(&atk->lock);
+	init_completion(&atk->done);
+	INIT_DELAYED_WORK(&atk->poll, atk_poll);
 	ret = hid_hw_open(hid);
 	if (ret) {
 		hid_warn(hid, "battery interface open failed: %d\n", ret);
 		return 0;
 	}
-	hid_set_drvdata(hid, bat);
-	queue_delayed_work(system_freezable_wq, &bat->poll, HZ);
+	hid_set_drvdata(hid, atk);
+	queue_delayed_work(system_freezable_wq, &atk->poll, HZ);
 	return 0;
 }
 
 static void atk_remove(struct hid_device *hid)
 {
-	struct atk_battery *bat = hid_get_drvdata(hid);
+	struct atk_device *atk = hid_get_drvdata(hid);
 
-	if (bat) {
-		cancel_delayed_work_sync(&bat->poll);
-		atk_forget(bat);
+	if (atk) {
+		cancel_delayed_work_sync(&atk->poll);
+		atk_forget(&atk->battery);
+		if (atk->receiver)
+			usb_set_wireless_status(atk->receiver, USB_WIRELESS_STATUS_NA);
 		hid_hw_close(hid);
 	}
 	hid_hw_stop(hid);
@@ -302,8 +337,9 @@ static int atk_reset_resume(struct hid_device *hid)
 #endif
 
 static const struct hid_device_id atk_devices[] = {
-	{ HID_USB_DEVICE(0x373b, 0x11b6) }, /* A9 Ultimate, wired */
-	{ HID_USB_DEVICE(0x373b, 0x11d9), .driver_data = ATK_WIRELESS },
+	{ HID_USB_DEVICE(0x373b, ATK_A9_PID) },
+	{ HID_USB_DEVICE(0x373b, ATK_F1_V2_PID) }, /* F1 hardware unverified */
+	{ HID_USB_DEVICE(0x373b, ATK_RECEIVER_PID) },
 	{ }
 };
 MODULE_DEVICE_TABLE(hid, atk_devices);
@@ -321,4 +357,4 @@ static struct hid_driver atk_driver = {
 module_hid_driver(atk_driver);
 
 MODULE_LICENSE("GPL");
-MODULE_DESCRIPTION("Battery reporting for ATK mice");
+MODULE_DESCRIPTION("Receiver link and battery reporting for ATK mice");

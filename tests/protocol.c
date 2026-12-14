@@ -46,12 +46,21 @@ int main(void)
 	assert(!atk_voltage_uv((u8[]){ 0, 0, 0, 0 }));
 	assert(!atk_voltage_uv((u8[]){ 0, 0, 0xff, 0xff }));
 	assert(atk_valid_reply(id, sizeof(id), ATK_IDENTITY));
-	assert(!strcmp(atk_find_model(id[6], id[7])->name, "ATK A9 Ultimate"));
-	assert(!atk_find_model(0xff, 0xff));
-	assert(!atk_find_model(1, 0xff));
-	for (size_t i = 0; i < ARRAY_SIZE(atk_models); ++i)
-		assert(atk_find_model(atk_models[i].cid, atk_models[i].mid) ==
-		       &atk_models[i]);
+	assert(!strcmp(atk_find_model(ATK_RECEIVER_PID, id[6], id[7])->name, "ATK A9 Ultimate"));
+	assert(!atk_find_model(ATK_RECEIVER_PID, 0xff, 0xff));
+	assert(!atk_find_model(ATK_RECEIVER_PID, 1, 0xff));
+	/* Synthetic F1 identity. USB product and CID/MID must agree. */
+	assert(!strcmp(atk_find_model(0x11d9, 1, 8)->name, "ATK F1 Ultimate 2.0"));
+	assert(!atk_find_model(0x11b6, 1, 8));
+	assert(!atk_find_model(0x11e4, 1, 3));
+	assert(!atk_find_model(0x129e, 1, 8));
+	assert(!atk_find_model(0x11d9, 2, 8));
+	for (size_t i = 0; i < ARRAY_SIZE(atk_models); ++i) {
+		const struct atk_model *m = &atk_models[i];
+
+		assert(atk_find_model(ATK_RECEIVER_PID, m->cid, m->mid) == m);
+		assert(atk_find_model(m->wired_pid, m->cid, m->mid) == m);
+	}
 
 	assert(atk_valid_reply(wired, sizeof(wired), ATK_POWER));
 	assert(wired[6] == 80 && wired[7] == 1);
