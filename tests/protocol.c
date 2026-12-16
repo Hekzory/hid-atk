@@ -125,6 +125,11 @@ int main(void)
 	assert(atk_voltage_uv(power + 6) == 4017000);
 	assert(!atk_voltage_uv((u8[]){ 0, 0, 0, 0 }));
 	assert(!atk_voltage_uv((u8[]){ 0, 0, 0xff, 0xff }));
+	/* Inclusive 2000-5000 mV range and its nearest rejected readings. */
+	assert(!atk_voltage_uv((u8[]){ 0, 0, 0x07, 0xcf }));
+	assert(atk_voltage_uv((u8[]){ 0, 0, 0x07, 0xd0 }) == 2000000);
+	assert(atk_voltage_uv((u8[]){ 0, 0, 0x13, 0x88 }) == 5000000);
+	assert(!atk_voltage_uv((u8[]){ 0, 0, 0x13, 0x89 }));
 	assert(!atk_voltage_changed(0, 0));
 	assert(atk_voltage_changed(0, 4017000));
 	assert(atk_voltage_changed(4017000, 0));
