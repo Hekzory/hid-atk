@@ -29,14 +29,18 @@ if [[ ! -e "$tree/Makefile" ]]; then
         echo "Building $series Linux $version"
         base="https://cdn.kernel.org/pub/linux/kernel/v${version%%.*}.x"
         archive="linux-$version.tar.xz"
-        curl -fsSL --retry 3 "$base/sha256sums.asc" > "$tmp/checksums"
-        # A new archive can reach the CDN before its checksum index.
-        if ! grep -Fq "  $archive" "$tmp/checksums"; then
-            curl -fsSL --retry 3 "https://mirrors.edge.kernel.org/pub/linux/kernel/v${version%%.*}.x/sha256sums.asc" > "$tmp/checksums"
-        fi
-        grep -Fq "  $archive" "$tmp/checksums" || { echo "Missing checksum for $archive" >&2; exit 1; }
+        # Avoid reusing a cached index from before this release. Some CDN
+        # locations can still lag behind releases.json, so try the mirror too.
+        mirror="https://mirrors.edge.kernel.org/pub/linux/kernel/v${version%%.*}.x"
+        for url in "$base" "$mirror"; do
+            if curl -fsSL --retry 3 "$url/sha256sums.asc?version=$version" > "$tmp/index"; then
+                awk -v a="$archive" '$2 == a {print $1 "  " a}' "$tmp/index" > "$tmp/checksum"
+                [[ ! -s "$tmp/checksum" ]] || break
+            fi
+        done
+        [[ -s "$tmp/checksum" ]] || { echo "Missing checksum for $archive" >&2; exit 1; }
         curl -fsSL --retry 3 "$base/$archive" > "$tmp/$archive"
-        (cd "$tmp"; awk -v a="$archive" '$2 == a {print}' checksums | sha256sum -c -)
+        (cd "$tmp"; sha256sum -c checksum)
         mkdir -p "$tree"
         tar -xJf "$tmp/$archive" --strip-components=1 -C "$tree"
     fi
