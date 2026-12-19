@@ -1,10 +1,30 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include <assert.h>
+#include <limits.h>
 #include <stdio.h>
 #include <string.h>
 
+#include "../atk-poll.h"
 #include "../atk-protocol.h"
 #include "power-event.h"
+
+static void check_idle_deadlines(void)
+{
+	const unsigned long starts[] = { 0, 123456, ULONG_MAX - 180,
+					 ULONG_MAX - 179, ULONG_MAX - 60, ULONG_MAX };
+
+	for (size_t i = 0; i < ARRAY_SIZE(starts); i++) {
+		unsigned long start = starts[i];
+		unsigned long battery = start + 180;
+
+		/* Include timer jitter, late replies, resume and counter wrap. */
+		for (unsigned long t = 0; t <= 360; ++t) {
+			unsigned long expected = t >= 180 ? 0 : t >= 120 ? 180 - t : 60;
+
+			assert(atk_idle_delay(start + t, battery, 60) == expected);
+		}
+	}
+}
 
 static void checksum(u8 *p)
 {
@@ -146,6 +166,7 @@ int main(void)
 	assert(atk_find_model(ATK_F1_V2_USB, 1, 8)->has_voltage);
 	check_r1();
 	check_events();
+	check_idle_deadlines();
 
 	assert(atk_valid_reply(wired, sizeof(wired), ATK_POWER, ATK_A9_USB));
 	assert(wired[6] == 80 && wired[7] == 1);

@@ -46,7 +46,7 @@ See [Acknowledgements](ACKNOWLEDGEMENTS.md) for the hardware reports and protoco
 
 ## Arch Linux and CachyOS
 
-Version 0.5.0 improves battery recovery when the receiver loses contact. It also preserves the minimum time between checks across short USB sleeps. Supported devices and normal polling intervals are unchanged from 0.4.0.
+Version 0.6.0 checks the radio link every minute on the Compx 8K receiver while an idle mouse is still connected. Battery reads stay three minutes apart. This can help UPower hide a stale wireless entry sooner when you switch to a cable or turn the mouse off.
 
 Install the headers that match your kernel, such as `linux-headers`, `linux-lts-headers` or `linux-cachyos-headers`. Review and install [hid-atk-dkms from the AUR](https://aur.archlinux.org/packages/hid-atk-dkms). With paru, for example:
 
@@ -109,14 +109,19 @@ These intervals apply to battery and link queries only. The mouse's USB input ra
 | State while USB is active | Next scheduled check |
 | --- | --- |
 | Active mouse or charging battery | 60 seconds |
-| Discharging with no pointer activity for at least 3 minutes | 3 minutes |
+| Discharging with no pointer activity for at least 3 minutes, Compx 8K (`373b:11d9`) | Link every 60 seconds, battery every 3 minutes |
+| Same idle state on a cable or either VXE receiver | 3 minutes |
 | Fully charged over a cable | 5 minutes |
 | First offline reply or transient battery query failure | 10 seconds |
 | Confirmed offline receiver | 10 seconds, then 30, then 60 until it reconnects |
 
+On the 8K receiver, the driver sends only `LINK` at 60 and 120 seconds after an idle sample. At 180 seconds it checks the link, identifies the mouse and reads its battery in one cycle. A missing intermediate reply leaves the battery deadline and the last known link state intact. A first explicit offline reply starts the usual 10-second confirmation. Recovery triggers a fresh identity and battery check.
+
+For a mouse that stays connected and idle for an hour with no events, this schedule adds 40 receiver queries (100 total commands instead of 60). Identity and battery requests stay at 20 each. With two valid offline replies and active USB, the longest nominal wait for confirmation falls from 190 to 70 seconds. USB timing and desktop processing can add delay. Mice that sleep before the driver enters idle mode already use minute checks. These command counts do not measure battery life.
+
 While the driver is using a longer idle or offline interval, a nonzero mouse input report requests an early check. The driver matches the pointer and battery interfaces by physical USB device, even if multiple identical receivers are connected. It stores an activity timestamp and never stores pointer coordinates. If the input interface is closed or the mouse reconnects silently, the next scheduled check picks up the change.
 
-The driver respects the system's USB autosuspend policy. It holds an active USB device awake for the duration of a battery or link exchange. A background check never wakes a suspended USB device. The last reading can remain visible during sleep. After a short runtime suspend, a fresh sample keeps its original deadline. Overdue checks, system resume and reset-resume trigger a prompt refresh. No power management rules or configuration changes are required.
+The driver respects the system's USB autosuspend policy. It holds an active USB device awake for the duration of a battery or link exchange. A background check never wakes a suspended USB device. The last reading can remain visible during sleep. A short runtime suspend preserves the deadlines. If only the 8K link check is overdue, the driver checks the receiver on wake and keeps the original battery deadline. System resume and reset-resume trigger a prompt full refresh. No power management rules or configuration changes are required.
 
 ### Receiver sleep and reconnect
 

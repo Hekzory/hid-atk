@@ -12,7 +12,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 root=$tmp/root
 mkdir -p "$root"/{bin,dev,proc,sys} "$tmp/module"
-cp Makefile dkms.conf atk-protocol.h hid-atk.c "$tmp/module/"
+cp Makefile dkms.conf atk-{protocol,poll}.h hid-atk.c "$tmp/module/"
 make -C "$kernel" M="$tmp/module" W=1 GCOV_PROFILE=y modules
 cp "$tmp/module/hid-atk.ko" "$root/"
 sed -n 's/^PACKAGE_VERSION="\(.*\)"/\1/p' dkms.conf > "$root/version"

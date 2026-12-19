@@ -101,6 +101,7 @@ mkdir ../other
     done
 )
 sh /composite.sh
+exercise 0x373b 0x11d9 idle
 exercise 0x373b 0x11d9 intermittent
 exercise 0x373b 0x11d9 link-motion
 exercise 0x373b 0x11d9 runtime-link
@@ -123,6 +124,7 @@ exercise 0x373b 0x11d9 faults
 dmesg | grep -F 'battery interface open failed: -5'
 exercise 0x373b 0x11b6 faults
 dmesg | grep -F 'battery registration failed: -12'
+exercise 0x373b 0x11d9 inactive-hint
 rmmod hid_atk
 if [ -f /kcsan ]; then
     check_kcsan

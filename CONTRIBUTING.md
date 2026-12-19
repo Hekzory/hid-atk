@@ -31,6 +31,7 @@ Include the loaded version from `/sys/module/hid_atk/version` if available. See 
 - Add the supported transport flags, verified CID, MID and display name to `atk_models` in `atk-protocol.h`. Enable `has_voltage` only with measurements for every listed transport. Mark models without local hardware validation as `hardware unverified`. Add protocol fixtures to `tests/protocol.c`, exercise each transport in `tests/vm` and update the support table in `README.md`.
 - Give each new USB VID/PID its own `atk_transport` flag and map it in `atk_devices` in `hid-atk.c` only after confirming compatibility. Include receivers in `ATK_RECEIVERS`. The driver binds to every HID interface on that USB ID. Test that unrelated models sharing the USB ID or CID/MID do not receive power queries.
 - Keep receiver link reporting independent of the paired model. Test `wireless_status` before pairing, with an unknown model and after switching models. Keep unknown models out of the battery list. Preserve pointer, keyboard, media keys and hidraw. Keep all device commands read-only.
+- Enable independent idle link checks per receiver transport. Include evidence that it answers `LINK` with the mouse switched off, check natural sleep and reconnect on hardware, and test the command sequence in QEMU. Only `373b:11d9` currently qualifies. Both VXE receivers keep combined checks.
 
 ## Handle protocol differences
 
@@ -48,7 +49,7 @@ Submit a focused pull request explaining the hardware, change and verification. 
 
 ## Reproduce CI
 
-Run `make sanitize CC=gcc` and `make sanitize CC=clang`. Both builds use ASan, UBSan and fatal compiler warnings.
+Run `make sanitize CC=gcc` and `make sanitize CC=clang`. Both builds use ASan, UBSan and fatal compiler warnings. They check protocol frames and exercise the idle scheduler with simulated time around counter wrap, late replies and coincident deadlines.
 
 For each kernel series, use a fresh directory on an x86-64 Linux host with GCC, standard kernel build tools, jq, curl, cpio, static BusyBox, Python 3 and QEMU system x86 installed. The kernel build script configures the directory as a disposable test kernel. Do not point it at a system kernel tree.
 
@@ -77,10 +78,12 @@ The guest replays [the A9 event](tests/power-event.h) and synthetic combined fla
 
 The runtime PM tests allow autosuspend during a pending request, check short and extended sleeps and verify that notifications cannot shorten the retry limits after resume. The guest helper exercises the system suspend and resume callbacks during a pending request. The suite checks the idle and full-charge intervals, intermittent link loss between failed reads, movement during a link request, receiver backoff and isolation between two identical receivers. A synthetic burst checks that exactly 8,000 pointer callbacks run without extra polling. It does not measure real input latency.
 
+The 8K idle test verifies two complete cycles of link-only checks at 60 and 120 seconds and a combined check at 180 seconds. It crosses a link deadline during USB sleep, drops a reply, injects power and motion reports during a link query and changes the paired model after a disconnect. Fault injection also checks that an inactive USB device cannot turn an event-driven battery retry into a link-only check.
+
 The three-interface 8K receiver fixture uses static report descriptors from a physical `373b:11d9` and synthetic input. It checks both pointer reports, 16-bit motion, both scroll axes, side buttons, macro and media keys and hidraw delivery. A wrong vendor page, report size or interface number must prevent vendor requests while preserving pointer input.
 
 A second pass relinks the same instrumented driver object with test-only wrappers for `hid_hw_open`, `pm_runtime_get_if_active`, `power_supply_register` and `power_supply_changed`. It verifies that input survives an unavailable vendor interface, an inactive USB device skips a poll and battery registration recovers after an allocation failure. It counts change notifications across the 25 mV threshold and checks exact readings in sysfs and hwmon. The wrappers and helper stay in the VM test build.
 
-The badges report executable lines and branch outcomes measured by kernel gcov in the driver and protocol header. Standard stable and longterm builds require 100% line coverage and at least 80% branch coverage before rounding. Branch totals vary with compiler and kernel macros. Sanitizer builds report coverage separately. Both badges update only after successful runs on main.
+The badges report executable lines and branch outcomes measured by kernel gcov in the driver and the protocol and polling headers. Standard stable and longterm builds require 100% line coverage and at least 80% branch coverage before rounding. Branch totals vary with compiler and kernel macros. Sanitizer builds report coverage separately. Both badges update only after successful runs on main.
 
-The Arch Linux job runs `tests/dkms.sh` as root inside a disposable `archlinux:base-devel` container with `dkms` and `linux-headers`. It stages the four source files shipped in the AUR package, builds against the installed headers, installs into a temporary module tree, checks version and HID aliases, then uninstalls and removes the module. Keep the expected alias list in sync when adding USB IDs. The test does not load the module.
+The Arch Linux job runs `tests/dkms.sh` as root inside a disposable `archlinux:base-devel` container with `dkms` and `linux-headers`. It stages the source files shipped in the AUR package, builds against the installed headers, installs into a temporary module tree, checks version and HID aliases, then uninstalls and removes the module. Keep the expected alias list in sync when adding USB IDs. The test does not load the module.

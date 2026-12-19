@@ -9,7 +9,7 @@ import sys
 with gzip.open(sys.argv[1], "rt") as report:
     data = json.load(report)
 
-sources = {"hid-atk.c", "atk-protocol.h"}
+sources = {"hid-atk.c", "atk-protocol.h", "atk-poll.h"}
 counts = {}
 branches = []
 for item in data["files"]:

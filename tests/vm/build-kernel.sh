@@ -66,7 +66,7 @@ fi
 if [[ ${BUILD_ONLY:-0} = 1 ]]; then
     make -C "$tree" -s -j"${JOBS:-$(nproc)}" vmlinux modules
     mkdir "$tmp/module"
-    cp ../../{Makefile,dkms.conf,hid-atk.c,atk-protocol.h} "$tmp/module/"
+    cp ../../{Makefile,dkms.conf,hid-atk.c,atk-protocol.h,atk-poll.h} "$tmp/module/"
     flags=()
     if [[ ${SPARSE:-0} = 1 ]]; then
         flags+=(C=2 CF=-Wsparse-error)

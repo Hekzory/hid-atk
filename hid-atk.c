@@ -9,6 +9,7 @@
 #include <linux/usb.h>
 #include <linux/workqueue.h>
 
+#include "atk-poll.h"
 #include "atk-protocol.h"
 
 #define ATK_INTERFACE	1
@@ -48,6 +49,8 @@ struct atk_device {
 	u8 reply[4];
 	u8 *request;
 	unsigned long poll_at;
+	unsigned long battery_at; /* independent deadline during split idle */
+	bool split_idle;
 	unsigned long refresh_after;
 	enum atk_hint refresh_pending;
 	bool reidentify;
@@ -130,7 +133,7 @@ static void atk_refresh(struct atk_device *atk, enum atk_hint hint)
 	atk->refresh_pending = hint;
 	if (time_before(when, atk->refresh_after))
 		when = atk->refresh_after;
-	if (time_before(when, atk->poll_at))
+	if (!atk->paused && time_before(when, atk->poll_at))
 		mod_delayed_work(system_freezable_wq, &atk->poll, when - now);
 }
 
@@ -149,7 +152,7 @@ static void atk_activity(struct usb_device *usb)
 			break;
 		spin_lock_irqsave(&atk->lock, flags);
 		WRITE_ONCE(atk->last_input, now);
-		if (atk->wake_on_input && !atk->paused) {
+		if (atk->wake_on_input && (!atk->paused || atk->runtime_sleep)) {
 			WRITE_ONCE(atk->wake_on_input, false);
 			hid_dbg(atk->hid, "pointer activity, refreshing battery\n");
 			atk_refresh(atk, ATK_MOTION_HINT);
@@ -392,21 +395,27 @@ static void atk_poll(struct work_struct *work)
 					      struct atk_device, poll);
 	unsigned long delay = ATK_RETRY;
 	unsigned long flags, cooldown, now;
-	bool refresh, reidentify, active;
+	bool refresh, reidentify, active, link_only;
 
 	spin_lock_irqsave(&atk->lock, flags);
 	atk->poll_at = jiffies;
 	refresh = atk->refresh_pending;
 	atk->refresh_pending = ATK_NO_HINT;
-	/* Catch a single movement even while an old offline reply is in flight. */
-	WRITE_ONCE(atk->wake_on_input, atk_disconnected(atk));
+	link_only = atk->split_idle && !refresh &&
+		    atk_idle_delay(atk->poll_at, atk->battery_at, ATK_INTERVAL);
+	/* A link check alone cannot satisfy a movement or power hint. */
+	WRITE_ONCE(atk->wake_on_input, link_only || atk_disconnected(atk));
 	reidentify = atk->reidentify;
 	atk->reidentify = false;
 	spin_unlock_irqrestore(&atk->lock, flags);
 
 	active = atk_get_active(&atk->usb->dev);
 	if (active) {
-		if (!atk->receiver || atk_receiver_ready(atk))
+		if (atk->receiver && !atk_receiver_ready(atk))
+			link_only = false; /* Confirm loss, then resample on recovery. */
+		else if (link_only)
+			delay = ATK_INTERVAL;
+		else
 			delay = atk_poll_mouse(atk, reidentify);
 		pm_runtime_put_autosuspend(&atk->usb->dev);
 	}
@@ -420,7 +429,10 @@ static void atk_poll(struct work_struct *work)
 
 	spin_lock_irqsave(&atk->lock, flags);
 	now = jiffies;
-	if (active) {
+	if (active && link_only) {
+		/* Even a dropped intermediate LINK leaves the sample due on time. */
+		delay = atk_idle_delay(now, atk->battery_at, ATK_INTERVAL);
+	} else if (active) {
 		/* A successful reconnect already covers any in-flight movement. */
 		if (!atk_disconnected(atk)) {
 			WRITE_ONCE(atk->wake_on_input, false);
@@ -428,11 +440,19 @@ static void atk_poll(struct work_struct *work)
 				atk->refresh_pending = ATK_NO_HINT;
 		}
 		delay = atk_next_delay(atk, delay);
+		/* Only the 8K receiver is verified to answer LINK independently. */
+		atk->split_idle = delay == ATK_IDLE && atk->transport == ATK_DONGLE_8K;
+		if (atk->split_idle) {
+			atk->battery_at = now + delay;
+			delay = ATK_INTERVAL;
+		}
 	} else {
+		/* A hint consumed just as USB went idle still needs a full retry. */
+		atk->split_idle = link_only;
 		atk->reidentify |= reidentify;
 	}
 	atk->refresh_after = now + cooldown;
-	if (atk->refresh_pending)
+	if (atk->refresh_pending && delay > cooldown)
 		delay = cooldown;
 	atk->poll_at = now + delay;
 	if (!atk->paused) {
@@ -571,10 +591,11 @@ static int atk_restart(struct hid_device *hid, bool reset)
 	if (atk->runtime_sleep && !reset) {
 		if (time_after(atk->refresh_after, now + delay))
 			delay = atk->refresh_after - now;
-		if (!atk->wake_on_input && !atk->refresh_pending &&
+		if ((!atk->wake_on_input || atk->split_idle) && !atk->refresh_pending &&
 		    time_after(atk->poll_at, now + delay))
 			delay = atk->poll_at - now;
 	} else {
+		atk->split_idle = false;
 		atk->refresh_after = now + ATK_COALESCE;
 	}
 	if (reset && !atk->receiver)

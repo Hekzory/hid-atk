@@ -21,7 +21,7 @@ modules=$root/lib/modules/$kernel
 mkdir -p "$root/dkms" "$modules"
 touch "$modules"/modules.{order,builtin,builtin.modinfo}
 # Keep this list in sync with the DKMS sources in the AUR package.
-install -Dm644 -t "$root/src/hid-atk-$version" Makefile dkms.conf hid-atk.c atk-protocol.h
+install -Dm644 -t "$root/src/hid-atk-$version" Makefile dkms.conf hid-atk.c atk-{protocol,poll}.h
 
 test_dkms() {
     try_sign_modules=false dkms "$@" -m hid-atk -v "$version" -k "$kernel" \

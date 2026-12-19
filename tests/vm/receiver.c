@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "../power-event.h"
@@ -163,7 +164,7 @@ static void check_pointer(void)
 	close(mouse);
 }
 
-static void set_usb_attr(const char *pattern, const char *value)
+static void set_attr(const char *pattern, const char *value)
 {
 	glob_t paths = { 0 };
 	FILE *fp;
@@ -177,7 +178,7 @@ static void set_usb_attr(const char *pattern, const char *value)
 
 static void set_usb_power(const char *value)
 {
-	set_usb_attr("/sys/bus/usb/devices/*-*/power/control", value);
+	set_attr("/sys/bus/usb/devices/*-*/power/control", value);
 }
 
 static void check_runtime(void)
@@ -189,7 +190,7 @@ static void check_runtime(void)
 	/* Allow autosuspend while POWER is still outstanding. The driver
 	 * must hold the device awake until the interrupt reply arrives.
 	 */
-	set_usb_attr("/sys/bus/usb/devices/*-*/power/autosuspend_delay_ms", "50");
+	set_attr("/sys/bus/usb/devices/*-*/power/autosuspend_delay_ms", "50");
 	set_usb_power("auto");
 	usleep(200000);
 	expect(status, "active");
@@ -331,17 +332,174 @@ static void check_runtime_link(void)
 	expect("capacity", "49");
 }
 
-static void check_idle(void)
+static int64_t now_ms(void)
 {
-	puts("ATK: slow down after three minutes idle, refresh on first movement");
+	struct timespec ts;
+
+	assert(!clock_gettime(CLOCK_MONOTONIC, &ts));
+	return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+/* Check against the start of the cycle. Timer rounding on intermediate
+ * checks may shorten the final wait before the battery is due.
+ */
+static void expect_at(int64_t start, int seconds)
+{
+	int remaining = seconds * 1000 - (now_ms() - start);
+
+	assert(remaining > 5000);
+	expect_request(remaining - 5000, 0);
+	expect_request(20000, 1);
+}
+
+static void check_split_timers(void)
+{
+	const char *status = "/sys/bus/usb/devices/*-*/power/runtime_status";
+	int64_t start;
+
+	puts("ATK: idle 8K receiver checks only LINK at 60 and 120 seconds");
+	for (int cycle = 0; cycle < 2; cycle++) {
+		start = now_ms();
+		if (cycle == 1) {
+			puts("ATK: a brief USB sleep preserves both idle deadlines");
+			set_usb_power("auto");
+			sleep(4);
+			expect(status, "suspended");
+			set_usb_power("on");
+		}
+		for (int i = 1; i <= 2; i++) {
+			expect_at(start, 60 * i);
+			request(3);
+			reply(3, 1, 0, 0);
+		}
+		expect_at(start, 180);
+		identify();
+		reply(4, 49, 0, 0);
+		expect("capacity", "49");
+	}
+
+	puts("ATK: USB sleep crosses LINK and preserves the battery deadline");
+	start = now_ms();
+	set_usb_power("auto");
+	sleep(4);
+	expect(status, "suspended");
+	expect_request(86000, 0);
+	expect(status, "suspended");
+	set_usb_power("on");
+	expect_request(2500, 1);
+	request(3);
+	reply(3, 1, 0, 0);
+	expect_at(start, 150);
+	request(3);
+	reply(3, 1, 0, 0);
+	expect_at(start, 180);
+	identify();
+	reply(4, 48, 0, 0);
+	expect("capacity", "48");
+}
+
+static void check_split_events(void)
+{
+	int64_t start = now_ms();
+
+	puts("ATK: a dropped intermediate LINK never queries the mouse");
+	expect_at(start, 60);
+	request(3);
+	expect_at(start, 120);
+	expect(link_path, "connected");
+	expect("online", "1");
+	puts("ATK: power event during LINK requests a full sample");
+	request(3);
+	power_event();
+	reply(3, 1, 0, 0);
+	expect_request(2500, 1);
+	identify();
+	reply(4, 47, 0, 0);
+	expect("capacity", "47");
+
+	puts("ATK: a single offline LINK prompts an early full sample on recovery");
+	expect_at(now_ms(), 60);
+	request(3);
+	reply(3, 0, 0, 0);
+	expect_request(8500, 0);
+	expect("online", "1");
+	expect_request(4000, 1);
+	identify();
+	reply(4, 46, 0, 0);
+	expect("capacity", "46");
+
+	puts("ATK: confirm a split LINK loss and re-identify the new pairing");
+	expect_at(now_ms(), 60);
+	request(3);
+	reply(3, 0, 0, 0);
+	expect_request(8500, 0);
+	expect("online", "1");
+	expect_request(4000, 1);
+	request(3);
+	reply(3, 0, 0, 0);
+	expect("online", "0");
+	expect(link_path, "disconnected");
+	expect("capacity", "46");
+	identity_request();
+	reply(0x10, 1, 8, 0);
+	request(4);
+	expect("capacity", NULL);
+	reply(4, 82, 0, 0);
+	expect("model_name", "ATK F1 Ultimate 2.0");
+	expect("capacity", "82");
+
+	puts("ATK: one movement during LINK requests a full sample");
+	expect_at(now_ms(), 60);
+	request(3);
+	check_pointer();
+	reply(3, 1, 0, 0);
+	expect_request(2500, 1);
+	identity_request();
+	reply(0x10, 1, 8, 0);
+	request(4);
+	reply(4, 81, 0, 0);
+	expect("capacity", "81");
+	expect_request(6500, 0);
+}
+
+static void enter_idle(void)
+{
 	identify();
 	reply(4, 50, 0, 0);
 	expect("capacity", "50");
 	for (int i = 0; i < 3; i++) {
 		expect_request(55000, 0);
 		expect_request(15000, 1);
-		request(4);
+		next_a9_sample();
 		reply(4, 50, 0, 0);
+	}
+}
+
+static void check_inactive_hint(void)
+{
+	puts("ATK: a power hint survives an inactive USB device in split idle");
+	enter_idle();
+	expect_at(now_ms(), 60);
+	request(3);
+	reply(3, 1, 0, 0);
+	expect_request(1500, 0);
+	set_attr("/sys/module/hid_atk/parameters/inactive", "Y");
+	power_event();
+	expect_request(8500, 0);
+	expect_request(4500, 1);
+	identify();
+	reply(4, 51, 1, 0);
+	expect("capacity", "51");
+}
+
+static void check_idle(void)
+{
+	puts("ATK: slow down after three minutes idle, refresh on first movement");
+	enter_idle();
+	if (wireless) {
+		check_split_timers();
+		check_split_events();
+		return;
 	}
 	expect_request(175000, 0);
 	expect_request(20000, 1);
@@ -526,6 +684,15 @@ static void check_r1(void)
 	expect("capacity", "96");
 	check_pointer();
 	if (wireless) {
+		puts("ATK: VXE receivers retain combined idle polls");
+		for (int i = 0; i < 3; i++) {
+			expect_at(now_ms(), 60);
+			identity_request();
+			reply(0x10, 2, 32, 0);
+			request(4);
+			reply(4, 96, 0, 0);
+		}
+		expect_at(now_ms(), 180);
 		request(3);
 		reply(3, 0, 0, 0);
 		request(3);
@@ -615,6 +782,8 @@ int main(int argc, char **argv)
 		check_runtime_link();
 	} else if (!strcmp(argv[2], "idle")) {
 		check_idle();
+	} else if (!strcmp(argv[2], "inactive-hint")) {
+		check_inactive_hint();
 	} else if (!strcmp(argv[2], "dual")) {
 		check_dual();
 	} else if (!strcmp(argv[2], "suspend")) {
@@ -738,6 +907,7 @@ int main(int argc, char **argv)
 		expect("online", "1");
 		expect(link_path, "connected");
 		expect("voltage_now", "4017000");
+		check_pointer(); /* Exit idle before the charging tests. */
 	}
 
 	puts("ATK: charging and full");
@@ -764,6 +934,8 @@ int main(int argc, char **argv)
 	expect("capacity", NULL);
 
 	puts("ATK: wake, re-pair, recover and disconnect");
+	if (wireless)
+		check_pointer();
 	identify();
 	reply(4, 21, 0, 0);
 	expect("capacity", "21");

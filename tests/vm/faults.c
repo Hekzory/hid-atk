@@ -11,15 +11,14 @@ typeof(power_supply_register) __real_power_supply_register, __wrap_power_supply_
 typeof(power_supply_changed) __real_power_supply_changed, __wrap_power_supply_changed;
 typeof(pm_runtime_get_if_active) __real_pm_runtime_get_if_active, __wrap_pm_runtime_get_if_active;
 
-/* Simulate a runtime suspend winning the race with the first scheduled poll. */
+/* Simulate runtime suspend winning the first poll and one selected refresh. */
+static bool inactive = true;
+module_param(inactive, bool, 0600);
+
 int __wrap_pm_runtime_get_if_active(struct device *dev)
 {
-	static bool inactive = true;
-
-	if (inactive) {
-		inactive = false;
+	if (xchg(&inactive, false))
 		return 0;
-	}
 	return __real_pm_runtime_get_if_active(dev);
 }
 
@@ -35,15 +34,19 @@ void __wrap_power_supply_changed(struct power_supply *supply)
 
 int __wrap_hid_hw_open(struct hid_device *hid)
 {
-	if (hid->product == 0x11d9)
+	static bool failed;
+
+	if (hid->product == 0x11d9 && !failed) {
+		failed = true;
 		return -EIO;
+	}
 	return __real_hid_hw_open(hid);
 }
 
 struct power_supply *__wrap_power_supply_register(struct device *parent,
 		const struct power_supply_desc *desc, const struct power_supply_config *cfg)
 {
-	/* The guest attaches a single wired mouse with one polling worker. */
+	/* The first registration belongs to the wired mouse. */
 	static bool failed;
 
 	if (!failed) {
