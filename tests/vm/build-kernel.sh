@@ -30,6 +30,11 @@ if [[ ! -e "$tree/Makefile" ]]; then
         base="https://cdn.kernel.org/pub/linux/kernel/v${version%%.*}.x"
         archive="linux-$version.tar.xz"
         curl -fsSL --retry 3 "$base/sha256sums.asc" > "$tmp/checksums"
+        # A new archive can reach the CDN before its checksum index.
+        if ! grep -Fq "  $archive" "$tmp/checksums"; then
+            curl -fsSL --retry 3 "https://mirrors.edge.kernel.org/pub/linux/kernel/v${version%%.*}.x/sha256sums.asc" > "$tmp/checksums"
+        fi
+        grep -Fq "  $archive" "$tmp/checksums" || { echo "Missing checksum for $archive" >&2; exit 1; }
         curl -fsSL --retry 3 "$base/$archive" > "$tmp/$archive"
         (cd "$tmp"; awk -v a="$archive" '$2 == a {print}' checksums | sha256sum -c -)
         mkdir -p "$tree"

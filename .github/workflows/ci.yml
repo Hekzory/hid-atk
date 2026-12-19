@@ -29,6 +29,21 @@ jobs:
       - name: Protocol tests with ASan and UBSan
         run: make sanitize CC=${{ matrix.compiler }}
 
+  dkms:
+    name: DKMS install and removal (Arch Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build against Arch headers and verify version and HID aliases
+        run: |
+          docker run --rm -v "$PWD:/src:ro" -w /src archlinux:base-devel bash -ec '
+            pacman -Syu --needed --noconfirm dkms linux-headers
+            tests/dkms.sh
+          '
+
   compatibility:
     name: Build Linux ${{ matrix.series }} (${{ matrix.arch }})
     runs-on: ubuntu-24.04
@@ -75,6 +90,8 @@ jobs:
     outputs:
       stable: ${{ steps.export.outputs.stable }}
       longterm: ${{ steps.export.outputs.longterm }}
+      stable_branches: ${{ steps.export.outputs.stable_branches }}
+      longterm_branches: ${{ steps.export.outputs.longterm_branches }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -97,13 +114,16 @@ jobs:
         id: vm
         env:
           KERNEL_DIR: ${{ runner.temp }}/linux
-        run: tests/vm/run.sh
+          COVERAGE_GATE: ${{ (matrix.series == 'stable' || matrix.series == 'longterm') && '1' || '0' }}
+        run: make integration
       - id: export
         if: matrix.series == 'stable' || matrix.series == 'longterm'
-        run: echo "${{ matrix.series }}=${{ steps.vm.outputs.coverage }}" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "${{ matrix.series }}=${{ steps.vm.outputs.coverage }}" >> "$GITHUB_OUTPUT"
+          echo "${{ matrix.series }}_branches=${{ steps.vm.outputs.branches }}" >> "$GITHUB_OUTPUT"
 
   badge:
-    needs: [protocol, compatibility, kernel]
+    needs: [protocol, dkms, compatibility, kernel]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -111,29 +131,37 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Publish kernel line coverage on the badges branch
+      - name: Publish kernel line and branch coverage on the badges branch
         env:
           STABLE: ${{ needs.kernel.outputs.stable }}
           LTS: ${{ needs.kernel.outputs.longterm }}
+          STABLE_BRANCHES: ${{ needs.kernel.outputs.stable_branches }}
+          LTS_BRANCHES: ${{ needs.kernel.outputs.longterm_branches }}
         run: |
-          [[ $STABLE =~ ^[0-9]+\.[0-9]$ && $LTS =~ ^[0-9]+\.[0-9]$ ]]
+          for value in "$STABLE" "$LTS" "$STABLE_BRANCHES" "$LTS_BRANCHES"; do
+            [[ $value =~ ^[0-9]+\.[0-9]$ ]]
+          done
           if git ls-remote --exit-code --heads origin badges; then
             git fetch --depth=1 origin badges
             git switch -c badges FETCH_HEAD
           else
             git switch --orphan badges
           fi
-          cat > coverage.svg <<SVG
-          <svg xmlns="http://www.w3.org/2000/svg" width="262" height="20" role="img" aria-label="Kernel line coverage: stable $STABLE%, LTS $LTS%">
-            <rect width="262" height="20" rx="3" fill="#176c55"/>
-            <path fill="#454d55" d="M3 0H84V20H3Q0 20 0 17V3Q0 0 3 0Z"/>
+          badge() {
+          cat > "$1.svg" <<SVG
+          <svg xmlns="http://www.w3.org/2000/svg" width="286" height="20" role="img" aria-label="Kernel $2 coverage: stable $3%, LTS $4%">
+            <rect width="286" height="20" rx="3" fill="#176c55"/>
+            <path fill="#454d55" d="M3 0H108V20H3Q0 20 0 17V3Q0 0 3 0Z"/>
             <g fill="white" font-family="Verdana,sans-serif" font-size="11" text-anchor="middle">
-              <text x="42" y="14">kernel lines</text>
-              <text x="173" y="14">stable $STABLE% · LTS $LTS%</text>
+              <text x="54" y="14">kernel $2</text>
+              <text x="197" y="14">stable $3% · LTS $4%</text>
             </g>
           </svg>
           SVG
-          git add -- coverage.svg
+          }
+          badge coverage lines "$STABLE" "$LTS"
+          badge branches branches "$STABLE_BRANCHES" "$LTS_BRANCHES"
+          git add -- coverage.svg branches.svg
           if ! git diff --cached --quiet; then
             git config user.name 'github-actions[bot]'
             git config user.email '41898282+github-actions[bot]@users.noreply.github.com'

@@ -24,8 +24,12 @@ static const char link_path[] = "/sys/bus/usb/devices/*:1.1/wireless_status";
 static void expect_request(int timeout_ms, int ready)
 {
 	struct pollfd pfd = { .fd = fd, .events = POLLIN };
+	int result = poll(&pfd, 1, timeout_ms);
 
-	assert(poll(&pfd, 1, timeout_ms) == ready);
+	if (result != ready)
+		fprintf(stderr, "fd %d: expected poll=%d in %d ms, got %d\n",
+			fd, ready, timeout_ms, result);
+	assert(result == ready);
 }
 
 static void request(uint8_t cmd)
@@ -127,11 +131,25 @@ static void expect(const char *property, const char *value)
 	exit(1);
 }
 
+/* The second receiver can get event0 first on SMP guests. */
+static int open_pointer(void)
+{
+	glob_t paths = { 0 };
+	char path[64];
+	const char *pattern = "/sys/devices/platform/dummy_hcd.0/usb*/*-*/*:1.0/"
+			      "0003:*/input/input*/event*";
+
+	assert(!glob(pattern, 0, NULL, &paths) && paths.gl_pathc == 1);
+	snprintf(path, sizeof(path), "/dev/input%s", strrchr(paths.gl_pathv[0], '/'));
+	globfree(&paths);
+	return open(path, O_RDONLY);
+}
+
 /* Interface zero must continue to deliver normal mouse events. */
 static void check_pointer(void)
 {
 	int mouse = open("/dev/hidg0", O_WRONLY);
-	int input = open("/dev/input/event0", O_RDONLY);
+	int input = open_pointer();
 	struct pollfd pfd = { .fd = input, .events = POLLIN };
 	const uint8_t motion[] = { 0, 7, 0 };
 	struct input_event event;
@@ -145,16 +163,21 @@ static void check_pointer(void)
 	close(mouse);
 }
 
-static void set_usb_power(const char *value)
+static void set_usb_attr(const char *pattern, const char *value)
 {
 	glob_t paths = { 0 };
 	FILE *fp;
 
-	assert(!glob("/sys/bus/usb/devices/*-*/power/control", 0, NULL, &paths));
+	assert(!glob(pattern, 0, NULL, &paths));
 	assert(paths.gl_pathc == 1);
 	fp = fopen(paths.gl_pathv[0], "w");
 	assert(fp && fprintf(fp, "%s\n", value) > 0 && !fclose(fp));
 	globfree(&paths);
+}
+
+static void set_usb_power(const char *value)
+{
+	set_usb_attr("/sys/bus/usb/devices/*-*/power/control", value);
 }
 
 static void check_runtime(void)
@@ -163,9 +186,15 @@ static void check_runtime(void)
 
 	puts("ATK: active USB transaction, runtime suspend past a poll and resume");
 	identify();
+	/* Allow autosuspend while POWER is still outstanding. The driver
+	 * must hold the device awake until the interrupt reply arrives.
+	 */
+	set_usb_attr("/sys/bus/usb/devices/*-*/power/autosuspend_delay_ms", "50");
+	set_usb_power("auto");
+	usleep(200000);
+	expect(status, "active");
 	reply(4, 55, 1, 0);
 	expect("capacity", "55");
-	set_usb_power("auto");
 	sleep(4);
 	expect(status, "suspended");
 	/* A brief wake must preserve a fresh sample's original deadline. */
@@ -184,6 +213,122 @@ static void check_runtime(void)
 	request(4);
 	reply(4, 57, 1, 0);
 	expect("capacity", "57");
+}
+
+static void check_intermittent(void)
+{
+	puts("ATK: a single offline reply cannot clear failed battery reads");
+	identify();
+	reply(4, 65, 0, 0);
+	expect("capacity", "65");
+	for (int round = 0; round < 3; round++) {
+		int failures = round ? 3 : 2;
+
+		for (int i = 0; i < failures; i++) {
+			request(3);
+			reply(3, 0, 0, 0);
+			identity_request();
+			expect("online", "1");
+			expect("capacity", round == 0 ? "65" : "64");
+			if (round != 2) {
+				reply(0x10, 1, 3, 0);
+				request(4);
+			}
+			/* Drop POWER, or IDENTITY in the final round. */
+		}
+		if (failures == 3)
+			expect("capacity", NULL);
+		identify();
+		if (failures == 2)
+			expect("capacity", "65");
+		reply(4, 64, 0, 0);
+		expect("capacity", "64");
+	}
+}
+
+static void check_link_motion(void)
+{
+	puts("ATK: one movement during or after a lost link query");
+	for (int i = 0; i < 4; i++) {
+		request(3);
+		reply(3, 0, 0, 0);
+	}
+	expect(link_path, "disconnected");
+	request(3);
+	check_pointer();
+	reply(3, 0, 0, 0);
+	expect_request(2500, 1);
+	request(3);
+	/* Drop the reply. Wait out the timeout and five-second cooldown,
+	 * but leave enough time to detect a full ten-second retry.
+	 */
+	sleep(6);
+	check_pointer();
+	expect_request(2500, 1);
+	request(3);
+	check_pointer();
+	reply(3, 1, 0, 0);
+	request(0x10);
+	reply(0x10, 1, 3, 0);
+	request(4);
+	reply(4, 62, 0, 0);
+	expect("capacity", "62");
+	/* The successful sample already covered the in-flight movement. */
+	expect_request(6500, 0);
+	puts("ATK: in-flight power notification survives a successful reconnect");
+	for (int i = 0; i < 2; i++) {
+		request(3);
+		reply(3, 0, 0, 0);
+	}
+	request(3);
+	check_pointer();
+	power_event();
+	reply(3, 1, 0, 0);
+	request(0x10);
+	reply(0x10, 1, 3, 0);
+	request(4);
+	reply(4, 61, 0, 0);
+	expect("capacity", "61");
+	expect_request(2500, 1);
+	identify();
+	reply(4, 60, 0, 0);
+	expect("capacity", "60");
+}
+
+static void check_runtime_link(void)
+{
+	const char *status = "/sys/bus/usb/devices/*-*/power/runtime_status";
+
+	puts("ATK: runtime resume preserves offline confirmation and event spacing");
+	identify();
+	reply(4, 50, 0, 0);
+	expect("online", "1");
+	request(3);
+	reply(3, 0, 0, 0);
+	usleep(100000);
+	set_usb_power("auto");
+	sleep(4);
+	expect(status, "suspended");
+	set_usb_power("on");
+	power_event();
+	expect_request(4500, 0);
+	expect("online", "1");
+	expect_request(4000, 1);
+	request(3);
+	reply(3, 0, 0, 0);
+	expect("online", "0");
+
+	/* A queued event also must not bypass the five-second cooldown. */
+	power_event();
+	set_usb_power("auto");
+	sleep(3);
+	expect(status, "suspended");
+	set_usb_power("on");
+	expect_request(1000, 0);
+	expect_request(5000, 1);
+	identify();
+	reply(4, 49, 0, 0);
+	expect("capacity", "49");
 }
 
 static void check_idle(void)
@@ -213,12 +358,18 @@ static void check_idle(void)
 static void check_dual(void)
 {
 	int first = fd;
-	int other = open("/dev/hidg3", O_RDWR);
+	FILE *dev = fopen("../other/functions/hid.vendor/dev", "r");
+	char path[64];
+	int minor, other;
 	int mouse = open("/dev/hidg0", O_WRONLY);
-	int input = open("/dev/input/event0", O_RDONLY);
+	int input = open_pointer();
 	const uint8_t motion[] = { 0, 1, 0 };
 
 	puts("ATK: pointer burst wakes only its own receiver");
+	assert(dev && fscanf(dev, "%*d:%d", &minor) == 1);
+	fclose(dev);
+	snprintf(path, sizeof(path), "/dev/hidg%d", minor);
+	other = open(path, O_RDWR);
 	assert(other >= 0 && mouse >= 0 && input >= 0);
 	for (int i = 0; i < 4; i++) {
 		fd = first;
@@ -456,6 +607,12 @@ int main(int argc, char **argv)
 	assert(fd >= 0);
 	if (!strcmp(argv[2], "runtime")) {
 		check_runtime();
+	} else if (!strcmp(argv[2], "intermittent")) {
+		check_intermittent();
+	} else if (!strcmp(argv[2], "link-motion")) {
+		check_link_motion();
+	} else if (!strcmp(argv[2], "runtime-link")) {
+		check_runtime_link();
 	} else if (!strcmp(argv[2], "idle")) {
 		check_idle();
 	} else if (!strcmp(argv[2], "dual")) {

@@ -19,6 +19,12 @@
 #define ATK_IDLE	(180 * HZ)
 #define ATK_FULL	(300 * HZ)
 
+enum atk_hint {
+	ATK_NO_HINT,
+	ATK_MOTION_HINT,
+	ATK_POWER_HINT,
+};
+
 struct atk_battery {
 	const struct atk_model *model;
 	struct power_supply *supply;
@@ -43,7 +49,7 @@ struct atk_device {
 	u8 *request;
 	unsigned long poll_at;
 	unsigned long refresh_after;
-	bool refresh_pending;
+	enum atk_hint refresh_pending;
 	bool reidentify;
 	bool paused;
 	bool runtime_sleep;
@@ -110,12 +116,18 @@ static int atk_get_property(struct power_supply *supply,
 /* Called under lock. The first event can only bring the deadline forward.
  * During a poll the worker consumes the hint when it rearms the timer.
  */
-static void atk_refresh(struct atk_device *atk)
+static void atk_refresh(struct atk_device *atk, enum atk_hint hint)
 {
 	unsigned long now = jiffies;
 	unsigned long when = now + ATK_COALESCE;
 
-	atk->refresh_pending = true;
+	/* A power event still needs a follow-up if the link comes back. */
+	if (atk->refresh_pending) {
+		if (hint == ATK_POWER_HINT)
+			atk->refresh_pending = hint;
+		return;
+	}
+	atk->refresh_pending = hint;
 	if (time_before(when, atk->refresh_after))
 		when = atk->refresh_after;
 	if (time_before(when, atk->poll_at))
@@ -139,10 +151,8 @@ static void atk_activity(struct usb_device *usb)
 		WRITE_ONCE(atk->last_input, now);
 		if (atk->wake_on_input && !atk->paused) {
 			WRITE_ONCE(atk->wake_on_input, false);
-			if (!atk->refresh_pending) {
-				hid_dbg(atk->hid, "pointer activity, refreshing battery\n");
-				atk_refresh(atk);
-			}
+			hid_dbg(atk->hid, "pointer activity, refreshing battery\n");
+			atk_refresh(atk, ATK_MOTION_HINT);
 		}
 		spin_unlock_irqrestore(&atk->lock, flags);
 		break;
@@ -169,10 +179,10 @@ static int atk_raw_event(struct hid_device *hid, struct hid_report *report,
 		memcpy(atk->reply, data + 6, sizeof(atk->reply));
 		atk->pending = 0;
 		complete(&atk->done);
-	} else if (!atk->paused && !atk->refresh_pending &&
+	} else if (!atk->paused && atk->refresh_pending != ATK_POWER_HINT &&
 		   atk_power_event(data, size, READ_ONCE(atk->battery.model))) {
 		hid_dbg(hid, "power notification received\n");
-		atk_refresh(atk);
+		atk_refresh(atk, ATK_POWER_HINT);
 	}
 	spin_unlock_irqrestore(&atk->lock, flags);
 	return 0; /* Preserve delivery to hidraw and the input subsystem. */
@@ -225,6 +235,12 @@ static void atk_forget(struct atk_battery *bat)
 	bat->online = false;
 }
 
+static bool atk_disconnected(struct atk_device *atk)
+{
+	return atk->receiver &&
+	       atk->receiver->wireless_status == USB_WIRELESS_STATUS_DISCONNECTED;
+}
+
 /* The receiver answers even if there is no supported mouse or battery. */
 static bool atk_receiver_ready(struct atk_device *atk)
 {
@@ -234,7 +250,7 @@ static bool atk_receiver_ready(struct atk_device *atk)
 	if (!atk_query(atk, ATK_LINK, link)) {
 		/* Keep a confirmed disconnect until a positive link reply. */
 		atk->offline_count = 0;
-		return atk->receiver->wireless_status != USB_WIRELESS_STATUS_DISCONNECTED;
+		return !atk_disconnected(atk);
 	}
 	if (link[0]) {
 		atk->offline_count = 0;
@@ -245,12 +261,13 @@ static bool atk_receiver_ready(struct atk_device *atk)
 		return true;
 	}
 
-	bat->misses = 0;
 	if (atk->offline_count < 4)
 		atk->offline_count++;
 	if (atk->offline_count == 1)
 		return false;
 
+	/* An unconfirmed link loss is not a successful battery sample. */
+	bat->misses = 0;
 	usb_set_wireless_status(atk->receiver, USB_WIRELESS_STATUS_DISCONNECTED);
 	if (bat->supply && bat->online) {
 		WRITE_ONCE(bat->online, false);
@@ -351,9 +368,9 @@ static unsigned long atk_next_delay(struct atk_device *atk, unsigned long delay)
 {
 	struct atk_battery *bat = &atk->battery;
 
-	if (atk->offline_count >= 2) {
+	if (atk_disconnected(atk)) {
 		WRITE_ONCE(atk->wake_on_input, true);
-		if (atk->offline_count == 2)
+		if (atk->offline_count <= 2)
 			return ATK_RETRY;
 		return atk->offline_count == 3 ? 30 * HZ : ATK_INTERVAL;
 	}
@@ -380,8 +397,9 @@ static void atk_poll(struct work_struct *work)
 	spin_lock_irqsave(&atk->lock, flags);
 	atk->poll_at = jiffies;
 	refresh = atk->refresh_pending;
-	atk->refresh_pending = false;
-	WRITE_ONCE(atk->wake_on_input, false);
+	atk->refresh_pending = ATK_NO_HINT;
+	/* Catch a single movement even while an old offline reply is in flight. */
+	WRITE_ONCE(atk->wake_on_input, atk_disconnected(atk));
 	reidentify = atk->reidentify;
 	atk->reidentify = false;
 	spin_unlock_irqrestore(&atk->lock, flags);
@@ -397,16 +415,22 @@ static void atk_poll(struct work_struct *work)
 	 * first offline reply or a failed query, but allow early wake-ups.
 	 */
 	cooldown = refresh ? ATK_COOLDOWN : HZ;
-	if (delay == ATK_RETRY && (!atk->receiver ||
-	    atk->receiver->wireless_status != USB_WIRELESS_STATUS_DISCONNECTED))
+	if (delay == ATK_RETRY && !atk_disconnected(atk))
 		cooldown = ATK_RETRY;
 
 	spin_lock_irqsave(&atk->lock, flags);
 	now = jiffies;
-	if (active)
+	if (active) {
+		/* A successful reconnect already covers any in-flight movement. */
+		if (!atk_disconnected(atk)) {
+			WRITE_ONCE(atk->wake_on_input, false);
+			if (atk->refresh_pending == ATK_MOTION_HINT)
+				atk->refresh_pending = ATK_NO_HINT;
+		}
 		delay = atk_next_delay(atk, delay);
-	else
+	} else {
 		atk->reidentify |= reidentify;
+	}
 	atk->refresh_after = now + cooldown;
 	if (atk->refresh_pending)
 		delay = cooldown;
@@ -541,16 +565,23 @@ static int atk_restart(struct hid_device *hid, bool reset)
 		return 0;
 	spin_lock_irqsave(&atk->lock, flags);
 	now = jiffies;
-	/* A short runtime nap must not turn every pointer movement into a poll. */
-	if (atk->runtime_sleep && !reset && !atk->wake_on_input &&
-	    !atk->refresh_pending && time_after(atk->poll_at, now + delay))
-		delay = atk->poll_at - now;
+	/* Runtime sleep preserves both the normal deadline and the earliest
+	 * allowed retry, including when a notification was already queued.
+	 */
+	if (atk->runtime_sleep && !reset) {
+		if (time_after(atk->refresh_after, now + delay))
+			delay = atk->refresh_after - now;
+		if (!atk->wake_on_input && !atk->refresh_pending &&
+		    time_after(atk->poll_at, now + delay))
+			delay = atk->poll_at - now;
+	} else {
+		atk->refresh_after = now + ATK_COALESCE;
+	}
 	if (reset && !atk->receiver)
 		atk->reidentify = true;
 	WRITE_ONCE(atk->paused, false);
 	atk->runtime_sleep = false;
 	atk->poll_at = now + delay;
-	atk->refresh_after = now + ATK_COALESCE;
 	mod_delayed_work(system_freezable_wq, &atk->poll, delay);
 	spin_unlock_irqrestore(&atk->lock, flags);
 	return 0;

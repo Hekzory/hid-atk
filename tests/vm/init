@@ -32,6 +32,18 @@ echo 1 > functions/hid.vendor/no_out_endpoint
 printf '\006\002\377\011\002\241\001\205\010\025\000\046\377\000\165\010\225\020\011\002\201\000\011\002\221\000\300' > functions/hid.vendor/report_desc
 ln -s functions/hid.mouse configs/c.1/
 ln -s functions/hid.vendor configs/c.1/
+check_kcsan() {
+    grep -E '^setup_watchpoints: [1-9][0-9]*$' /sys/kernel/debug/kcsan
+    grep -Fx 'data_races: 0' /sys/kernel/debug/kcsan
+}
+if [ -f /stress-mode ]; then
+    sh /stress.sh
+    rmmod hid_atk
+    check_kcsan
+    echo ATK-STRESS-PASS
+    reboot -f
+    exit 1
+fi
 exercise() {
     echo "ATK: testing $1:$2 ($3)"
     echo "$1" > idVendor
@@ -88,6 +100,10 @@ mkdir ../other
         ln -s "functions/hid.$type" configs/c.1/
     done
 )
+sh /composite.sh
+exercise 0x373b 0x11d9 intermittent
+exercise 0x373b 0x11d9 link-motion
+exercise 0x373b 0x11d9 runtime-link
 exercise 0x373b 0x11b6 runtime
 exercise 0x373b 0x11b6 idle
 exercise 0x373b 0x11b6 suspend
@@ -109,8 +125,7 @@ exercise 0x373b 0x11b6 faults
 dmesg | grep -F 'battery registration failed: -12'
 rmmod hid_atk
 if [ -f /kcsan ]; then
-    grep -E '^setup_watchpoints: [1-9][0-9]*$' /sys/kernel/debug/kcsan
-    grep -Fx 'data_races: 0' /sys/kernel/debug/kcsan
+    check_kcsan
 fi
 if dmesg | grep -E 'BUG:|WARNING:|possible circular locking dependency|turning off the locking correctness validator'; then
     exit 1

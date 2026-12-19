@@ -2,6 +2,7 @@
 
 [![CI](https://github.com/Hekzory/hid-atk/actions/workflows/ci.yml/badge.svg)](https://github.com/Hekzory/hid-atk/actions/workflows/ci.yml)
 [![Kernel coverage](https://raw.githubusercontent.com/Hekzory/hid-atk/badges/coverage.svg)](https://github.com/Hekzory/hid-atk/actions/workflows/ci.yml)
+[![Kernel branch coverage](https://raw.githubusercontent.com/Hekzory/hid-atk/badges/branches.svg)](https://github.com/Hekzory/hid-atk/actions/workflows/ci.yml)
 
 A Linux HID driver for ATK gaming mice, including VXE models. It reports the receiver's radio link through USB and publishes a battery for recognized mice through `power_supply`. UPower and KDE Plasma can display the charge alongside other devices.
 
@@ -45,7 +46,7 @@ See [Acknowledgements](ACKNOWLEDGEMENTS.md) for the hardware reports and protoco
 
 ## Arch Linux and CachyOS
 
-VXE support and event-driven battery updates are available from v0.3.0. Adaptive polling and USB power management start with v0.4.0.
+Version 0.5.0 improves battery recovery when the receiver loses contact. It also preserves the minimum time between checks across short USB sleeps. Supported devices and normal polling intervals are unchanged from 0.4.0.
 
 Install the headers that match your kernel, such as `linux-headers`, `linux-lts-headers` or `linux-cachyos-headers`. Review and install [hid-atk-dkms from the AUR](https://aur.archlinux.org/packages/hid-atk-dkms). With paru, for example:
 
@@ -119,7 +120,11 @@ The driver respects the system's USB autosuspend policy. It holds an active USB 
 
 ### Receiver sleep and reconnect
 
-After two explicit offline replies 10 seconds apart, the receiver reports `disconnected`. An existing battery keeps its last percentage in sysfs with `online=0` and stops reporting live voltage. A power notification or pointer activity can bring the next link check forward. An unanswered battery or identity request triggers a retry. Three consecutive misses remove the battery until a valid sample arrives. A timeout alone never sets `online=0`.
+After two explicit offline replies 10 seconds apart, the receiver reports `disconnected`. An existing battery keeps its last percentage in sysfs with `online=0` and stops reporting live voltage. A timeout alone never sets `online=0`.
+
+Starting with 0.5.0, a single movement during an outstanding link check can trigger one early retry if the receiver still reports a disconnect or fails to answer. A successful reconnect already covers the movement. A separate power notification can still request a follow-up. Short USB sleeps preserve the 10-second confirmation interval and the five-second limit on repeated event-driven checks.
+
+Three failed attempts to read the mouse identity or battery remove a stale battery until a valid sample arrives. A single offline reply between attempts no longer clears that failure count. A fresh reading, confirmed disconnect or change of mouse starts a new series.
 
 On reconnect, the driver discards the offline battery and checks the new identity before publishing a fresh sample. The CID/MID must match a known model for that exact USB vendor and product, on both cable and receiver. Only recognized models receive battery requests.
 

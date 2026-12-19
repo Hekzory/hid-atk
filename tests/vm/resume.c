@@ -6,24 +6,36 @@
 static unsigned int action;
 module_param(action, uint, 0);
 
+#define BURST_REPORTS 8000
+
+struct test_counts {
+	unsigned int interfaces;
+	unsigned int reports;
+};
+
 /* Exercise a second's worth of 8 kHz reports in a tight loop. The gadget
  * separately tests delivery through the real USB and input stacks.
  */
-static void pointer_burst(struct hid_device *hid)
+static int pointer_burst(struct hid_device *hid, struct test_counts *counts)
 {
 	struct hid_report *report = hid->report_enum[HID_INPUT_REPORT].report_id_hash[0];
 	u8 motion[] = { 0, 1, 0 };
 	int i;
 
-	if (report && report->application == HID_GD_MOUSE)
-		for (i = 0; i < 8000; i++)
-			hid->driver->raw_event(hid, report, motion, sizeof(motion));
+	if (!report || report->application != HID_GD_MOUSE)
+		return 0;
+	for (i = 0; i < BURST_REPORTS; i++) {
+		if (hid->driver->raw_event(hid, report, motion, sizeof(motion)))
+			return -EIO;
+		counts->reports++;
+	}
+	return 0;
 }
 
 static int reset_interface(struct device *dev, void *data)
 {
 	struct hid_device *hid = to_hid_device(dev);
-	int *count = data;
+	struct test_counts *counts = data;
 	int ret = 0;
 
 	device_lock(dev);
@@ -33,12 +45,12 @@ static int reset_interface(struct device *dev, void *data)
 		else if (action == 2 && hid->driver->resume)
 			ret = hid->driver->resume(hid);
 		else if (action == 3 && hid->driver->raw_event)
-			pointer_burst(hid);
+			ret = pointer_burst(hid, counts);
 		else if (!action && hid->driver->reset_resume)
 			ret = hid->driver->reset_resume(hid);
 		else
 			ret = -EOPNOTSUPP;
-		(*count)++;
+		counts->interfaces++;
 	}
 	device_unlock(dev);
 	return ret;
@@ -46,12 +58,14 @@ static int reset_interface(struct device *dev, void *data)
 
 static int __init test_resume(void)
 {
-	int count = 0;
-	int ret = bus_for_each_dev(&hid_bus_type, NULL, &count, reset_interface);
+	struct test_counts counts = {};
+	int ret = bus_for_each_dev(&hid_bus_type, NULL, &counts, reset_interface);
 
 	if (ret)
 		return ret;
-	return count == 2 ? 0 : -ENODEV;
+	if (action == 3 && counts.reports != BURST_REPORTS)
+		return -EIO;
+	return counts.interfaces >= 2 ? 0 : -ENODEV;
 }
 
 static void __exit test_exit(void)

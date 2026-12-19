@@ -32,5 +32,5 @@ sanitize:
 	$(MAKE) test CFLAGS="-O1 -g $(SANITIZERS)"
 
 integration:
-	KERNEL_DIR="$(KDIR)" tests/vm/run.sh
+	KERNEL_DIR="$(KERNEL_DIR)" tests/vm/run.sh
 endif

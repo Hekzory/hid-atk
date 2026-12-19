@@ -55,10 +55,12 @@ For each kernel series, use a fresh directory on an x86-64 Linux host with GCC, 
 ```sh
 export KERNEL_DIR="$(mktemp -d)/linux"
 tests/vm/build-kernel.sh stable   # repeat with longterm in a fresh directory
-tests/vm/run.sh
+COVERAGE_GATE=1 make integration
 ```
 
-To repeat the stable run with KASAN and lockdep, use `SANITIZE_KERNEL=1 tests/vm/build-kernel.sh stable` in a fresh kernel directory, then run `tests/vm/run.sh` as above. Use another fresh directory with `SANITIZE_KERNEL=kcsan` for the two-CPU race detection job. The guest enables KCSAN through debugfs and verifies its status before loading the driver.
+Use an explicit `KERNEL_DIR` for integration tests. The installed headers used by `make` do not contain the bootable guest kernel. To repeat the stable run with KASAN and lockdep, use `SANITIZE_KERNEL=1 tests/vm/build-kernel.sh stable` in a fresh kernel directory, then run `make integration` without the coverage gate. Use another fresh directory with `SANITIZE_KERNEL=kcsan` for the two-CPU race detection job. The guest enables KCSAN through debugfs and verifies its status before loading the driver.
+
+The KCSAN job boots twice. The first pass uses QEMU instruction counting to accelerate long waits. The second runs a shorter stress test on two parallel TCG threads without instruction counting. It exercises pointer input and sysfs reads while unbinding and rebinding the vendor interface during link, identity and battery requests.
 
 CI also builds the module on two older LTS branches, the current mainline tag and stable ARM64. These checks stop after compilation and linking. Use a separate directory for each command. The first check requires Sparse and the ARM64 build uses Clang, LLD and LLVM tools.
 
@@ -73,8 +75,12 @@ QEMU boots a minimal kernel with dummy_hcd and USB HID gadgets for all supported
 
 The guest replays [the A9 event](tests/power-event.h) and synthetic combined flags. It tests bursts, malformed reports, events during an outstanding query, the fallback interval, offline confirmation and unplugging with a refresh queued. It also verifies the loaded module version and checks the dynamic debug log for cancellation when unplugged during a query.
 
-The runtime PM test puts a virtual USB device through short and extended autosuspends. The guest helper exercises the system suspend and resume callbacks during a pending request. The suite checks the idle and full-charge intervals, receiver backoff and isolation between two identical receivers. A synthetic burst of 8,000 pointer callbacks checks for extra polling. It does not measure real input latency.
+The runtime PM tests allow autosuspend during a pending request, check short and extended sleeps and verify that notifications cannot shorten the retry limits after resume. The guest helper exercises the system suspend and resume callbacks during a pending request. The suite checks the idle and full-charge intervals, intermittent link loss between failed reads, movement during a link request, receiver backoff and isolation between two identical receivers. A synthetic burst checks that exactly 8,000 pointer callbacks run without extra polling. It does not measure real input latency.
+
+The three-interface 8K receiver fixture uses static report descriptors from a physical `373b:11d9` and synthetic input. It checks both pointer reports, 16-bit motion, both scroll axes, side buttons, macro and media keys and hidraw delivery. A wrong vendor page, report size or interface number must prevent vendor requests while preserving pointer input.
 
 A second pass relinks the same instrumented driver object with test-only wrappers for `hid_hw_open`, `pm_runtime_get_if_active`, `power_supply_register` and `power_supply_changed`. It verifies that input survives an unavailable vendor interface, an inactive USB device skips a poll and battery registration recovers after an allocation failure. It counts change notifications across the 25 mV threshold and checks exact readings in sysfs and hwmon. The wrappers and helper stay in the VM test build.
 
-The badge reports executable lines in the module and its protocol header measured by kernel gcov on each kernel. The badge updates only after successful runs on main.
+The badges report executable lines and branch outcomes measured by kernel gcov in the driver and protocol header. Standard stable and longterm builds require 100% line coverage and at least 80% branch coverage before rounding. Branch totals vary with compiler and kernel macros. Sanitizer builds report coverage separately. Both badges update only after successful runs on main.
+
+The Arch Linux job runs `tests/dkms.sh` as root inside a disposable `archlinux:base-devel` container with `dkms` and `linux-headers`. It stages the four source files shipped in the AUR package, builds against the installed headers, installs into a temporary module tree, checks version and HID aliases, then uninstalls and removes the module. Keep the expected alias list in sync when adding USB IDs. The test does not load the module.
