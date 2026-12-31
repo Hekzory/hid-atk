@@ -35,7 +35,7 @@ Include the loaded version from `/sys/module/hid_atk/version` if available. See 
 
 ## Handle protocol differences
 
-Power notifications are handled by the shared protocol code. Adding a model requires no separate proof that it sends events. A device that stays silent continues to work through polling. Treat `0x0A` as a bitmask and schedule a check only when the power bit (`0x40`) is set. Keep the normal identity checks, retry timing and battery query.
+Power notifications are handled by the shared protocol code. Adding a model requires no separate proof that it sends events. A device that stays silent continues to work through polling. For status command `0x0A`, treat the first payload byte (`p[6]`) as a bitmask and schedule a check only when its power bit (`0x40`) is set. Keep the normal identity checks, retry timing and battery query.
 
 Use `ignore_power_events` only for a demonstrated incompatibility. Include the affected VID/PID, CID/MID, transport, firmware, a sanitized exchange and a regression test. Limit the exception to the affected hardware. If only one transport or firmware is affected, narrow the match accordingly. Keep the common behavior for all other devices.
 
